@@ -303,11 +303,12 @@ test('Full end-to-end exam flow, isolation, JSON disk persistence, admin upload,
 
   const labels = [];
   let aliceRow = null;
+  assert.equal(s1.getRow(1).getCell(1).value, '考生账号');
   s1.eachRow((row, rowNumber) => {
     if (rowNumber > 1) {
-      labels.push(row.getCell(10).value);
-      if (row.getCell(2).value === 'alice') {
-        aliceRow = { score: row.getCell(7).value, attempts: row.getCell(16).value };
+      labels.push(row.getCell(9).value);
+      if (row.getCell(1).value === 'alice') {
+        aliceRow = { score: row.getCell(6).value, attempts: row.getCell(15).value };
       }
     }
   });

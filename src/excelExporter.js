@@ -73,7 +73,6 @@ async function generateScoreExcel({ records, users, exams, filter = {} }) {
   });
 
   sheet1.columns = [
-    { header: '记录编号', key: 'recordId', width: 18 },
     { header: '考生账号', key: 'username', width: 22 },
     { header: '考生姓名', key: 'displayName', width: 14 },
     { header: '部门/班级', key: 'department', width: 22 },
@@ -116,7 +115,6 @@ async function generateScoreExcel({ records, users, exams, filter = {} }) {
     participatedIds.add(r.userId);
     const u = userMap.get(r.userId);
     rowsToAdd.push({
-      recordId: r.recordId,
       username: r.username,
       displayName: r.displayName || (u ? u.displayName : r.username),
       department: r.department || (u ? u.department : '-'),
@@ -141,7 +139,6 @@ async function generateScoreExcel({ records, users, exams, filter = {} }) {
     for (const u of candidateUsers) {
       if (!scopeParticipantIds.has(u.id)) {
         rowsToAdd.push({
-          recordId: '-',
           username: u.username,
           displayName: u.displayName || u.username,
           department: u.department || '-',
@@ -171,7 +168,7 @@ async function generateScoreExcel({ records, users, exams, filter = {} }) {
     row.eachCell((cell, colNumber) => {
       cell.alignment = {
         vertical: 'middle',
-        horizontal: [1, 2, 3, 4, 5].includes(colNumber) ? 'left' : 'center'
+        horizontal: [1, 2, 3, 4].includes(colNumber) ? 'left' : 'center'
       };
       cell.border = {
         top: { style: 'thin', color: { argb: 'FFE5E7EB' } },
@@ -186,7 +183,7 @@ async function generateScoreExcel({ records, users, exams, filter = {} }) {
           fgColor: { argb: 'FFF8FAFC' }
         };
       }
-      if (colNumber === 10) {
+      if (colNumber === 9) {
         if (_passedState === 'passed') {
           cell.font = { bold: true, color: { argb: 'FF059669' } };
         } else if (_passedState === 'failed') {
@@ -194,7 +191,7 @@ async function generateScoreExcel({ records, users, exams, filter = {} }) {
         } else {
           cell.font = { color: { argb: 'FF6B7280' } };
         }
-      } else if (colNumber === 6 && _passedState === 'none') {
+      } else if (colNumber === 5 && _passedState === 'none') {
         cell.font = { color: { argb: 'FF6B7280' } };
       }
     });
@@ -202,7 +199,7 @@ async function generateScoreExcel({ records, users, exams, filter = {} }) {
 
   sheet1.autoFilter = {
     from: 'A1',
-    to: `P${Math.max(1, rowsToAdd.length + 1)}`
+    to: `O${Math.max(1, rowsToAdd.length + 1)}`
   };
 
   // Sheet 2: Summary KPIs
