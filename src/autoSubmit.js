@@ -1,14 +1,17 @@
 const crypto = require('crypto');
-const { AUTO_SUBMIT_INTERVAL_MS, AUTO_SUBMIT_GRACE_MS } = require('./config');
+const { AUTO_SUBMIT_GRACE_MS } = require('./config');
 const {
   findUserById,
   findExamById,
   listUserRecords,
   saveDraft,
+  getEarliestDraftExpiry,
   claimExpiredDrafts,
   saveRecord
 } = require('./storage');
 const { gradeSubmission } = require('./grader');
+
+const MAX_TIMEOUT_MS = 2_147_483_647; // 32-bit signed int max (~24.8 days)
 
 async function buildAndSaveSubmission({ user, exam, draft, answers, flagged, submitReason = 'manual', startedAtOverride }) {
   const nowMs = Date.now();
@@ -83,6 +86,47 @@ async function finalizeExpiredDraft(draft) {
 }
 
 let sweepingAll = false;
+let schedulerActive = false;
+let nextTimer = null;
+let scheduledGraceMs = AUTO_SUBMIT_GRACE_MS;
+
+function clearScheduledTimer() {
+  if (nextTimer) {
+    clearTimeout(nextTimer);
+    nextTimer = null;
+  }
+}
+
+// Event-driven exact-deadline scheduler: zero polling when no active exam drafts exist
+function scheduleNextAutoSubmit() {
+  clearScheduledTimer();
+  if (!schedulerActive) return false;
+
+  const earliestIso = getEarliestDraftExpiry();
+  if (!earliestIso) return false;
+
+  const targetMs = new Date(earliestIso).getTime() + Math.max(0, scheduledGraceMs);
+  const delayMs = Number.isFinite(targetMs)
+    ? Math.min(MAX_TIMEOUT_MS, Math.max(0, targetMs - Date.now()))
+    : 0;
+
+  nextTimer = setTimeout(async () => {
+    nextTimer = null;
+    try {
+      await sweepExpiredDrafts({ graceMs: scheduledGraceMs });
+    } catch (err) {
+      console.error('[auto-submit] scheduled sweep error:', err.message);
+    } finally {
+      scheduleNextAutoSubmit();
+    }
+  }, delayMs);
+  nextTimer.unref();
+  return true;
+}
+
+function hasScheduledTimer() {
+  return nextTimer !== null;
+}
 
 async function sweepExpiredDrafts({ graceMs = AUTO_SUBMIT_GRACE_MS, userId = null } = {}) {
   if (!userId && sweepingAll) return [];
@@ -107,28 +151,34 @@ async function sweepExpiredDrafts({ graceMs = AUTO_SUBMIT_GRACE_MS, userId = nul
     return results;
   } finally {
     if (!userId) sweepingAll = false;
+    if (schedulerActive) scheduleNextAutoSubmit();
   }
 }
 
-function startAutoSubmitScheduler() {
-  // Run once on boot to settle drafts that expired while the server was stopped
-  sweepExpiredDrafts({ graceMs: 0 }).catch((err) => {
-    console.error('[auto-submit] startup sweep error:', err.message);
-  });
+function startAutoSubmitScheduler({ graceMs = AUTO_SUBMIT_GRACE_MS } = {}) {
+  scheduledGraceMs = graceMs;
+  schedulerActive = true;
 
-  const timer = setInterval(() => {
-    sweepExpiredDrafts().catch((err) => {
-      console.error('[auto-submit] sweep error:', err.message);
+  // Settle any drafts that expired while the server was stopped, then arm a single timer only if drafts remain
+  sweepExpiredDrafts({ graceMs: 0 })
+    .catch((err) => {
+      console.error('[auto-submit] startup sweep error:', err.message);
+    })
+    .finally(() => {
+      if (schedulerActive) scheduleNextAutoSubmit();
     });
-  }, AUTO_SUBMIT_INTERVAL_MS);
-  timer.unref();
 
-  return () => clearInterval(timer);
+  return () => {
+    schedulerActive = false;
+    clearScheduledTimer();
+  };
 }
 
 module.exports = {
   buildAndSaveSubmission,
   finalizeExpiredDraft,
   sweepExpiredDrafts,
+  scheduleNextAutoSubmit,
+  hasScheduledTimer,
   startAutoSubmitScheduler
 };

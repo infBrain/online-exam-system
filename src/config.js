@@ -40,7 +40,6 @@ module.exports = {
   DATA_DIR,
   SAMPLE_EXAM_FILE: path.join(ROOT_DIR, 'sample', 'sample-exam.json'),
   SESSION_TTL_MS: 24 * 60 * 60 * 1000,
-  AUTO_SUBMIT_INTERVAL_MS: Number(process.env.AUTO_SUBMIT_INTERVAL_MS) || 10 * 1000,
   AUTO_SUBMIT_GRACE_MS: Number(process.env.AUTO_SUBMIT_GRACE_MS) || 15 * 1000,
   CANDIDATE_COOKIE: 'exam_candidate_sid',
   ADMIN_COOKIE: 'exam_admin_sid'

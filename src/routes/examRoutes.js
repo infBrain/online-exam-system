@@ -16,7 +16,8 @@ const { stripExamForCandidate } = require('../grader');
 const {
   buildAndSaveSubmission,
   finalizeExpiredDraft,
-  sweepExpiredDrafts
+  sweepExpiredDrafts,
+  scheduleNextAutoSubmit
 } = require('../autoSubmit');
 
 const router = express.Router();
@@ -117,6 +118,7 @@ router.post('/api/exam/exams/:examId/start', async (req, res) => {
       updatedAt: new Date(nowMs).toISOString()
     };
     saveDraft(req.user.id, exam.id, draft);
+    scheduleNextAutoSubmit();
   }
 
   return res.json({
@@ -163,7 +165,9 @@ router.put('/api/exam/exams/:examId/draft', async (req, res) => {
     });
   }
 
+  let createdNew = false;
   if (!draft) {
+    createdNew = true;
     draft = {
       userId: req.user.id,
       examId: exam.id,
@@ -190,6 +194,7 @@ router.put('/api/exam/exams/:examId/draft', async (req, res) => {
   }
   draft.updatedAt = new Date(nowMs).toISOString();
   saveDraft(req.user.id, exam.id, draft);
+  if (createdNew) scheduleNextAutoSubmit();
 
   return res.json({ ok: true, updatedAt: draft.updatedAt });
 });
@@ -228,6 +233,7 @@ router.post('/api/exam/exams/:examId/submit', async (req, res) => {
       submitReason,
       startedAtOverride: req.body?.startedAt
     });
+    if (claimedDraft) scheduleNextAutoSubmit();
     return res.status(201).json({ record: persisted });
   } catch (err) {
     if (claimedDraft) {

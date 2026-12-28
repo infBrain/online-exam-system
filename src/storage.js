@@ -691,6 +691,11 @@ function listUserDraftExamIds(userId) {
     .map((r) => r.exam_id);
 }
 
+function getEarliestDraftExpiry() {
+  const r = getDb().prepare('SELECT MIN(expires_at) AS min_exp FROM drafts').get();
+  return r && r.min_exp ? r.min_exp : null;
+}
+
 function claimDraft(userId, examId) {
   const d = getDb();
   return d.transaction((uid, eid) => {
@@ -862,6 +867,7 @@ module.exports = {
   saveDraft,
   deleteDraft,
   listUserDraftExamIds,
+  getEarliestDraftExpiry,
   claimDraft,
   claimExpiredDrafts,
   findRecentTimeoutRecord,

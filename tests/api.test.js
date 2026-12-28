@@ -742,6 +742,30 @@ test('Server-side auto-submit: expired drafts are graded even when browser is cl
   assert.equal(allowedReview.status, 200);
   const histAfterRetake = await reqJson('/api/exam/records', { cookie });
   assert.equal(histAfterRetake.data.records.every((r) => r.canReview === true), true);
+
+  // 3. Event-driven zero-polling scheduler: no timer when idle, fires once on exact expiry, disarms afterward
+  const { startAutoSubmitScheduler, scheduleNextAutoSubmit, hasScheduledTimer } = require('../src/autoSubmit');
+  const stopScheduler = startAutoSubmitScheduler({ graceMs: 0 });
+  try {
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(hasScheduledTimer(), false, 'No timer should be armed when there are zero active drafts');
+
+    assert.equal((await reqJson(`/api/exam/exams/${examId}/start`, { method: 'POST', cookie })).status, 200);
+    assert.equal(hasScheduledTimer(), true, 'Timer must be armed once an exam draft is created');
+
+    const db3 = new Database(path.join(tmpDir, 'exam.db'));
+    db3.prepare('UPDATE drafts SET expires_at = ? WHERE user_id = ? AND exam_id = ?')
+      .run(new Date(Date.now() + 80).toISOString(), userId, examId);
+    db3.close();
+    scheduleNextAutoSubmit();
+
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(hasScheduledTimer(), false, 'Timer must disarm itself after all drafts are settled');
+    const histAfterScheduled = await reqJson('/api/exam/records', { cookie });
+    assert.equal(histAfterScheduled.data.records.length, 3);
+  } finally {
+    stopScheduler();
+  }
 });
 
 test('Admin batch delete: exams, users (with self-admin protection), and records', async () => {
