@@ -86,7 +86,8 @@ CREATE TABLE IF NOT EXISTS records (
   submitted_at TEXT NOT NULL,
   details_json TEXT NOT NULL,
   answers_json TEXT NOT NULL DEFAULT '{}',
-  flagged_json TEXT NOT NULL DEFAULT '[]'
+  flagged_json TEXT NOT NULL DEFAULT '[]',
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS login_attempts (
@@ -541,16 +542,29 @@ function updateUser(user) {
 }
 
 function deleteUser(userId) {
-  return getDb().prepare('DELETE FROM users WHERE id = ?').run(String(userId)).changes > 0;
+  const d = getDb();
+  return d.transaction((id) => {
+    d.prepare('DELETE FROM records WHERE user_id = ?').run(id);
+    d.prepare('DELETE FROM drafts WHERE user_id = ?').run(id);
+    d.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+    return d.prepare('DELETE FROM users WHERE id = ?').run(id).changes > 0;
+  })(String(userId));
 }
 
 function deleteUsersBatch(userIds) {
   const d = getDb();
-  const stmt = d.prepare('DELETE FROM users WHERE id = ?');
+  const delRecords = d.prepare('DELETE FROM records WHERE user_id = ?');
+  const delDrafts = d.prepare('DELETE FROM drafts WHERE user_id = ?');
+  const delSessions = d.prepare('DELETE FROM sessions WHERE user_id = ?');
+  const delUser = d.prepare('DELETE FROM users WHERE id = ?');
   return d.transaction((ids) => {
     let deleted = 0;
-    for (const id of ids) {
-      deleted += stmt.run(String(id)).changes;
+    for (const rawId of ids) {
+      const id = String(rawId);
+      delRecords.run(id);
+      delDrafts.run(id);
+      delSessions.run(id);
+      deleted += delUser.run(id).changes;
     }
     return deleted;
   })(userIds);

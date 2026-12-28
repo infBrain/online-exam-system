@@ -792,6 +792,21 @@ test('Admin batch delete: exams, users (with self-admin protection), and records
   assert.equal(u1.status, 201);
   assert.equal(u2.status, 201);
 
+  // Have u1 submit an exam record to verify deleting a user cascades their exam records
+  const u1Login = await reqJson('/api/auth/login', {
+    method: 'POST',
+    body: { username: 'bdel1@cstcloud.cn', password: 'password123' }
+  });
+  assert.equal(u1Login.status, 200);
+  const u1Submit = await reqJson('/api/exam/exams/exam-security-compliance/submit', {
+    method: 'POST',
+    cookie: u1Login.cookie,
+    body: { answers: { 'sec-q1': 'C' }, flagged: [] }
+  });
+  assert.equal(u1Submit.status, 201);
+  const u1RecId = u1Submit.data.record.recordId;
+  assert.equal((await reqJson(`/api/admin/records/${u1RecId}`, { cookie: adminCookie })).status, 200);
+
   const delSelfOnly = await reqJson('/api/admin/users/batch-delete', {
     method: 'POST',
     cookie: adminCookie,
@@ -807,6 +822,8 @@ test('Admin batch delete: exams, users (with self-admin protection), and records
   assert.equal(delUsers.status, 200);
   assert.equal(delUsers.data.deletedCount, 2);
   assert.equal(delUsers.data.skippedCount, 1);
+  // u1's submitted record must be cascade-deleted along with u1
+  assert.equal((await reqJson(`/api/admin/records/${u1RecId}`, { cookie: adminCookie })).status, 404);
 
   // 3. Batch delete records
   const recsBefore = await reqJson('/api/admin/records?page=1&pageSize=2', { cookie: adminCookie });

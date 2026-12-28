@@ -1222,7 +1222,7 @@
 
     const del = e.target.closest('[data-delete-user]');
     if (del) {
-      if (!window.confirm(`确认删除账号 "${del.dataset.username}" 吗？`)) return;
+      if (!window.confirm(`确认删除账号 "${del.dataset.username}" 吗？删除后该用户的答题记录、草稿与在线会话将一并清除。`)) return;
       try {
         await apiFetch(`/api/admin/users/${encodeURIComponent(del.dataset.deleteUser)}`, { method: 'DELETE' });
         showToast('账号已删除', 'success');
@@ -1292,7 +1292,7 @@
     countId: 'users-selected-count',
     selectedSet: state.selectedUserIds,
     onBatchDelete: async (ids) => {
-      if (!window.confirm(`确认批量删除选中的 ${ids.length} 个用户账号吗？删除后其在线会话与未交卷草稿将一并清除。`)) return;
+      if (!window.confirm(`确认批量删除选中的 ${ids.length} 个用户账号吗？删除后这些用户的答题记录、草稿与在线会话将一并清除，此操作不可恢复。`)) return;
       try {
         const res = await apiFetch('/api/admin/users/batch-delete', { method: 'POST', body: { ids } });
         const extra = res.skippedCount ? `，跳过 ${res.skippedCount} 个` : '';
