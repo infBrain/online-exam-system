@@ -1,0 +1,117 @@
+{
+  "title": "现代软件工程与团队协作测评（示例上传卷）",
+  "description": "涵盖 Git 协作、HTTP 协议、代码评审与敏捷工程实践，可用于后台 JSON 上传功能演示与测试。",
+  "durationMinutes": 20,
+  "passingScore": 60,
+  "allowRetake": true,
+  "questions": [
+    {
+      "id": "se-q1",
+      "type": "single",
+      "stem": "在 Git 协作开发中，将本地新建分支首次推送到远端并建立上游追踪关系的命令是？",
+      "options": [
+        { "key": "A", "text": "git push -u origin <branch>" },
+        { "key": "B", "text": "git pull --rebase origin <branch>" },
+        { "key": "C", "text": "git fetch --all" },
+        { "key": "D", "text": "git reset --soft HEAD~1" }
+      ],
+      "answer": "A",
+      "score": 12,
+      "explanation": "git push -u（即 --set-upstream）在推送分支的同时建立本地分支与远程分支的追踪关联。"
+    },
+    {
+      "id": "se-q2",
+      "type": "single",
+      "stem": "HTTP 状态码 403 Forbidden 表示以下哪种含义？",
+      "options": [
+        { "key": "A", "text": "请求参数格式错误" },
+        { "key": "B", "text": "服务器理解请求但拒绝授权执行" },
+        { "key": "C", "text": "请求的资源已永久迁移" },
+        { "key": "D", "text": "网关响应超时" }
+      ],
+      "answer": "B",
+      "score": 12,
+      "explanation": "403 表示客户端虽然已识别身份或发送合法请求，但没有权限访问该资源。"
+    },
+    {
+      "id": "se-q3",
+      "type": "single",
+      "stem": "在 RESTful API 设计中，用于部分更新资源字段通常推荐使用哪个 HTTP 方法？",
+      "options": [
+        { "key": "A", "text": "GET" },
+        { "key": "B", "text": "DELETE" },
+        { "key": "C", "text": "PATCH" },
+        { "key": "D", "text": "HEAD" }
+      ],
+      "answer": "C",
+      "score": 12,
+      "explanation": "PATCH 语义为对资源的局部更新，而 PUT 通常表示整体替换。"
+    },
+    {
+      "id": "se-q4",
+      "type": "single",
+      "stem": "为了避免将运行期敏感配置或个人临时文件提交到 Git 仓库，应该维护仓库根目录下的哪个文件？",
+      "options": [
+        { "key": "A", "text": ".gitconfig" },
+        { "key": "B", "text": ".gitignore" },
+        { "key": "C", "text": ".gitattributes" },
+        { "key": "D", "text": "package-lock.json" }
+      ],
+      "answer": "B",
+      "score": 12,
+      "explanation": ".gitignore 用于声明无需纳入版本控制的目录与文件模式。"
+    },
+    {
+      "id": "se-q5",
+      "type": "multiple",
+      "stem": "以下哪些做法有助于提升团队代码评审（Code Review）的效率与质量？",
+      "options": [
+        { "key": "A", "text": "保持单个 Pull Request 改动范围小而聚焦" },
+        { "key": "B", "text": "借助自动化 CI 提前检查代码风格与单元测试" },
+        { "key": "C", "text": "将一个月的所有功能打包成一个提交集中评审" },
+        { "key": "D", "text": "在 PR 描述中清晰说明改动背景与验证方式" }
+      ],
+      "answer": ["A", "B", "D"],
+      "score": 16,
+      "explanation": "小批量 PR、自动化检查与清晰的上下文描述能够显著提升评审质量与速度。"
+    },
+    {
+      "id": "se-q6",
+      "type": "multiple",
+      "stem": "以下哪些属于保障 Web 登录会话安全的关键措施？",
+      "options": [
+        { "key": "A", "text": "Cookie 设置 HttpOnly 防止前端脚本窃取" },
+        { "key": "B", "text": "用户密码使用加盐慢哈希算法存储" },
+        { "key": "C", "text": "将明文密码保存在前端 localStorage 中以便自动登录" },
+        { "key": "D", "text": "服务端对管理端接口严格校验管理员角色权限" }
+      ],
+      "answer": ["A", "B", "D"],
+      "score": 16,
+      "explanation": "HttpOnly Cookie、加盐密码哈希和服务端 RBAC 鉴权是基础安全实践；严禁在前端明文保存密码。"
+    },
+    {
+      "id": "se-q7",
+      "type": "judge",
+      "stem": "自动化回归测试只能在项目全部开发完成后再统一编写，开发过程中无需编写测试。",
+      "options": [
+        { "key": "A", "text": "正确" },
+        { "key": "B", "text": "错误" }
+      ],
+      "answer": "B",
+      "score": 10,
+      "explanation": "在开发过程中持续编写并运行自动化测试能更早发现缺陷，降低修复成本。"
+    },
+    {
+      "id": "se-q8",
+      "type": "judge",
+      "stem": "写文件时采用“先写入临时文件再原子重命名（rename）”的方式，可以有效降低写入中断导致文件损坏的风险。",
+      "options": [
+        { "key": "A", "text": "正确" },
+        { "key": "B", "text": "错误" }
+      ],
+      "answer": "A",
+      "score": 10,
+      "explanation": "同文件系统内的 rename 操作具备原子性，可避免读到半写状态的损坏 JSON 文件。"
+    }
+  ]
+}

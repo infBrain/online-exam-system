@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="在线答题系统管理后台：JSON 上传试卷、用户信息管理、ECharts 动态统计图表与 Excel 成绩表导出。">
+  <title>在线答题系统 — 管理后台</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f172a'/%3E%3Ctext x='16' y='22' font-family='sans-serif' font-size='18' font-weight='700' text-anchor='middle' fill='white'%3E%E7%AE%A1%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/css/tokens.css">
+  <link rel="stylesheet" href="/css/app.css">
+  <link rel="stylesheet" href="/css/admin.css">
+</head>
+<body>
+  <div id="toast-container" class="toast-container"></div>
+
+  <!-- Admin Login View -->
+  <main id="admin-login-view" class="auth-page hidden">
+    <section class="card auth-card">
+      <div class="auth-brand">
+        <span class="brand-mark" style="background:#0f172a;">管</span>
+        <h1 class="auth-title">管理后台登录</h1>
+      </div>
+      <p class="auth-subtitle">使用管理员账号登录，管理题库试卷、考生信息与统计报表。</p>
+
+      <div id="admin-auth-error" class="form-error hidden"></div>
+
+      <form id="form-admin-login">
+        <div class="form-group">
+          <label class="form-label" for="admin-username">管理员账号</label>
+          <input id="admin-username" class="form-input" type="text" placeholder="admin" autocomplete="username" required>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="admin-password">密码</label>
+          <input id="admin-password" class="form-input" type="password" placeholder="请输入管理员密码" autocomplete="current-password" required>
+        </div>
+        <button type="submit" id="btn-admin-login" class="btn btn-primary btn-lg btn-block" style="background:#0f172a;">登录后台</button>
+      </form>
+
+      <div class="demo-box">
+        <div class="demo-box-title">本地默认管理员账号：</div>
+        <div class="demo-pills">
+          <button type="button" class="demo-pill" id="fill-admin-demo">admin / admin123</button>
+        </div>
+      </div>
+
+      <div class="auth-footer-link">
+        <a href="/">← 返回考生前台答题端</a>
+      </div>
+    </section>
+  </main>
+
+  <!-- Admin Shell -->
+  <div id="admin-shell" class="admin-shell hidden">
+    <div id="sidebar-backdrop" class="sidebar-backdrop"></div>
+    <aside id="admin-sidebar" class="admin-sidebar">
+      <div class="sidebar-brand">
+        <span class="brand-mark" style="background:#0f172a;width:32px;height:32px;font-size:14px;">管</span>
+        <div>
+          <div class="sidebar-brand-title">在线答题管理后台</div>
+          <div class="sidebar-brand-sub">Admin Console</div>
+        </div>
+      </div>
+      <nav class="sidebar-nav">
+        <button type="button" class="sidebar-item active" data-admin-tab="dashboard">📊 数据看板</button>
+        <button type="button" class="sidebar-item" data-admin-tab="exams">📝 试卷与题库管理</button>
+        <button type="button" class="sidebar-item" data-admin-tab="users">👥 用户管理</button>
+        <button type="button" class="sidebar-item" data-admin-tab="records">📑 答题记录与导出</button>
+      </nav>
+      <div class="sidebar-footer">
+        <div style="font-weight:600;margin-bottom:2px;" id="admin-user-label">管理员</div>
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-top:8px;">
+          <a href="/" style="font-size:12.5px;">考生前台 →</a>
+          <button type="button" id="btn-admin-logout" class="btn btn-ghost btn-sm" style="padding:4px 8px;">退出</button>
+        </div>
+      </div>
+    </aside>
+
+    <div class="admin-main">
+      <header class="admin-topbar">
+        <div class="admin-topbar-left">
+          <button type="button" id="btn-open-sidebar" class="btn btn-secondary btn-sm mobile-menu-btn">☰ 菜单</button>
+          <h1 id="admin-view-title" class="admin-view-title">数据看板</h1>
+        </div>
+        <div class="toolbar-group">
+          <button type="button" id="btn-topbar-export" class="btn btn-primary btn-sm">导出 Excel</button>
+        </div>
+      </header>
+
+      <main class="admin-content">
+        <!-- Tab 1: Dashboard -->
+        <section id="tab-dashboard">
+          <div class="toolbar">
+            <div class="toolbar-group">
+              <label for="dash-exam-filter" style="font-size:13.5px;font-weight:500;color:var(--text-secondary);">统计范围：</label>
+              <select id="dash-exam-filter" class="form-select">
+                <option value="all">全部试卷</option>
+              </select>
+            </div>
+            <div class="toolbar-group">
+              <button type="button" id="btn-dash-refresh" class="btn btn-secondary btn-sm">刷新数据</button>
+            </div>
+          </div>
+
+          <div class="kpi-grid tabular">
+            <div class="card kpi-card">
+              <span class="kpi-label">总考生人数</span>
+              <span id="kpi-total-users" class="kpi-value">0</span>
+              <span id="kpi-total-sub" class="kpi-sub">含已启用普通考生</span>
+            </div>
+            <div class="card kpi-card">
+              <span class="kpi-label">已作答人数</span>
+              <span id="kpi-participated" class="kpi-value primary">0</span>
+              <span id="kpi-participation-rate" class="kpi-sub">作答率 0% · 未作答 0 人</span>
+            </div>
+            <div class="card kpi-card">
+              <span class="kpi-label">通过人数（按最高分）</span>
+              <span id="kpi-passed" class="kpi-value success">0</span>
+              <span id="kpi-pass-rate" class="kpi-sub">通过率 0% · 未通过 0 人</span>
+            </div>
+            <div class="card kpi-card">
+              <span class="kpi-label">平均分</span>
+              <span id="kpi-avg-score" class="kpi-value">0</span>
+              <span id="kpi-score-range" class="kpi-sub">最高 0 · 最低 0</span>
+            </div>
+          </div>
+
+          <div class="charts-grid">
+            <div class="card chart-card">
+              <h2 class="chart-title">作答参与情况</h2>
+              <p class="chart-subtitle">总人数 / 已作答 / 未作答实时占比</p>
+              <div id="chart-participation" class="chart-container"></div>
+            </div>
+            <div class="card chart-card">
+              <h2 class="chart-title">分数段分布</h2>
+              <p class="chart-subtitle">按百分制折算分值统计交卷人次</p>
+              <div id="chart-distribution" class="chart-container"></div>
+            </div>
+            <div class="card chart-card span-2">
+              <h2 class="chart-title">各试卷作答与通过情况对比</h2>
+              <p class="chart-subtitle">平均分（柱状）与考生通过率（折线）双轴动态对比</p>
+              <div id="chart-comparison" class="chart-container"></div>
+            </div>
+          </div>
+
+          <div class="card panel-card">
+            <div class="panel-header">
+              <h2 class="panel-title">最新交卷动态</h2>
+              <button type="button" class="btn btn-ghost btn-sm" id="btn-goto-records">查看全部记录 →</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>考生</th>
+                    <th>部门/班级</th>
+                    <th>试卷</th>
+                    <th>得分 / 总分</th>
+                    <th>通过状态</th>
+                    <th>交卷时间</th>
+                  </tr>
+                </thead>
+                <tbody id="dash-recent-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 2: Exams & JSON Upload -->
+        <section id="tab-exams" class="hidden">
+          <div class="card panel-card">
+            <div class="panel-header">
+              <div>
+                <h2 class="panel-title">上传试卷与答案（JSON 格式）</h2>
+                <p class="form-hint" style="margin-top:2px;">支持单选题（single）、多选题（multiple）与判断题（judge），上传后即时发布到考生端。</p>
+              </div>
+              <a href="/api/admin/exams/template" class="btn btn-secondary btn-sm" download="sample-exam.json">下载标准 JSON 模板</a>
+            </div>
+
+            <div class="upload-tabs">
+              <button type="button" id="upload-mode-file" class="active">上传 .json 文件</button>
+              <button type="button" id="upload-mode-paste">粘贴 JSON 文本</button>
+            </div>
+
+            <div id="upload-error" class="form-error hidden"></div>
+
+            <div id="upload-file-panel">
+              <div id="json-dropzone" class="dropzone" tabindex="0">
+                <input id="json-file-input" type="file" accept=".json,application/json" class="hidden">
+                <div class="dropzone-title">点击选择或拖拽试卷 .json 文件到此处</div>
+                <div id="json-file-name" class="dropzone-sub">最大支持 5MB，自动校验题目、选项、分值与分数线</div>
+              </div>
+              <div style="margin-top:12px;display:flex;justify-content:flex-end;">
+                <button type="button" id="btn-submit-file-exam" class="btn btn-primary" disabled>解析并导入试卷</button>
+              </div>
+            </div>
+
+            <div id="upload-paste-panel" class="hidden">
+              <textarea id="json-paste-input" class="form-textarea" rows="9" placeholder='{"title":"示例试卷","durationMinutes":15,"passingScore":60,"questions":[...]}'></textarea>
+              <div style="margin-top:12px;display:flex;justify-content:flex-end;gap:10px;">
+                <button type="button" id="btn-load-sample-paste" class="btn btn-secondary btn-sm">填入示例结构</button>
+                <button type="button" id="btn-submit-paste-exam" class="btn btn-primary">校验并导入试卷</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card panel-card">
+            <div class="panel-header">
+              <h2 class="panel-title">已导入试卷列表</h2>
+              <button type="button" id="btn-refresh-admin-exams" class="btn btn-secondary btn-sm">刷新</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>试卷名称</th>
+                    <th>题量</th>
+                    <th>总分 / 分数线</th>
+                    <th>时长</th>
+                    <th>作答人数 / 人次</th>
+                    <th>状态</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody id="admin-exams-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 3: Users -->
+        <section id="tab-users" class="hidden">
+          <div class="toolbar">
+            <div class="toolbar-group">
+              <input id="user-search-input" class="form-input" type="search" placeholder="搜索账号、姓名或部门">
+              <select id="user-role-filter" class="form-select">
+                <option value="all">全部角色</option>
+                <option value="user">考生</option>
+                <option value="admin">管理员</option>
+              </select>
+            </div>
+            <div class="toolbar-group">
+              <button type="button" id="btn-open-batch-user" class="btn btn-secondary btn-sm">批量导入 JSON</button>
+              <button type="button" id="btn-open-add-user" class="btn btn-primary btn-sm">+ 新增用户</button>
+            </div>
+          </div>
+
+          <div class="card table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>账号</th>
+                  <th>姓名</th>
+                  <th>部门/班级</th>
+                  <th>角色</th>
+                  <th>状态</th>
+                  <th>提交次数</th>
+                  <th>最高分</th>
+                  <th>最近提交</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="admin-users-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Tab 4: Records & Excel Export -->
+        <section id="tab-records" class="hidden">
+          <div class="toolbar">
+            <div class="toolbar-group">
+              <select id="rec-exam-filter" class="form-select">
+                <option value="all">全部试卷</option>
+              </select>
+              <select id="rec-passed-filter" class="form-select">
+                <option value="all">全部结果</option>
+                <option value="passed">仅已通过</option>
+                <option value="failed">仅未通过</option>
+              </select>
+              <input id="rec-search-input" class="form-input" type="search" placeholder="搜索考生或试卷">
+            </div>
+            <div class="toolbar-group">
+              <label class="checkbox-label">
+                <input id="rec-include-unsubmitted" type="checkbox" checked>
+                导出含未作答考生
+              </label>
+              <button type="button" id="btn-export-excel" class="btn btn-success btn-sm">导出 Excel (.xlsx)</button>
+            </div>
+          </div>
+
+          <div class="card table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>考生</th>
+                  <th>部门</th>
+                  <th>试卷</th>
+                  <th>得分 / 总分</th>
+                  <th>分数线</th>
+                  <th>通过情况</th>
+                  <th>正确率</th>
+                  <th>用时</th>
+                  <th>提交时间</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="admin-records-tbody"></tbody>
+            </table>
+            <div id="admin-records-empty" class="empty-state hidden">
+              <h3>暂无符合条件的答题记录</h3>
+              <p>考生交卷后，答题记录将自动落盘并在此展示。</p>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Generic Modal Container -->
+  <div id="admin-modal" class="modal-backdrop hidden">
+    <div id="admin-modal-box" class="modal" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <h3 id="admin-modal-title" class="modal-title">-</h3>
+        <button type="button" id="btn-close-admin-modal" class="btn btn-ghost btn-sm">✕</button>
+      </div>
+      <div id="admin-modal-body" class="modal-body"></div>
+      <div id="admin-modal-footer" class="modal-footer"></div>
+    </div>
+  </div>
+
+  <script src="/vendor/echarts.min.js"></script>
+  <script src="/js/api.js"></script>
+  <script src="/js/admin.js"></script>
+</body>
+</html>

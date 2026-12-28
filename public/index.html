@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="在线答题系统考生端：支持分用户隔离登录、倒计时答题、题目标记、题目总览跳转、自动判分与答题记录本地落盘。">
+  <title>在线答题系统 — 考生端</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231d4ed8'/%3E%3Ctext x='16' y='22' font-family='sans-serif' font-size='18' font-weight='700' text-anchor='middle' fill='white'%3E%E8%80%83%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/css/tokens.css">
+  <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+  <div id="toast-container" class="toast-container"></div>
+
+  <!-- 1. Auth View -->
+  <main id="view-auth" class="auth-page hidden">
+    <section class="card auth-card">
+      <div class="auth-brand">
+        <span class="brand-mark">考</span>
+        <h1 class="auth-title">在线答题系统</h1>
+      </div>
+      <p class="auth-subtitle">考生独立账号登录 · 答题记录仅本人可见并自动落盘</p>
+
+      <div class="segmented" role="tablist">
+        <button type="button" id="tab-login" class="active" role="tab" aria-selected="true">考生登录</button>
+        <button type="button" id="tab-register" role="tab" aria-selected="false">新考生注册</button>
+      </div>
+
+      <div id="auth-error" class="form-error hidden"></div>
+
+      <form id="form-login">
+        <div class="form-group">
+          <label class="form-label" for="login-username">账号</label>
+          <input id="login-username" class="form-input" type="text" placeholder="请输入考生账号" autocomplete="username" required>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="login-password">密码</label>
+          <input id="login-password" class="form-input" type="password" placeholder="请输入密码" autocomplete="current-password" required>
+        </div>
+        <button type="submit" id="btn-login-submit" class="btn btn-primary btn-lg btn-block">登录进入考场</button>
+      </form>
+
+      <form id="form-register" class="hidden">
+        <div class="form-group">
+          <label class="form-label" for="reg-username">账号</label>
+          <input id="reg-username" class="form-input" type="text" placeholder="3-32位字母/数字/下划线" autocomplete="username" required>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label" for="reg-display-name">姓名</label>
+            <input id="reg-display-name" class="form-input" type="text" placeholder="例如：王小明" required>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="reg-department">部门/班级</label>
+            <input id="reg-department" class="form-input" type="text" placeholder="例如：研发部">
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="reg-password">密码</label>
+          <input id="reg-password" class="form-input" type="password" placeholder="至少 6 位字符" autocomplete="new-password" required>
+        </div>
+        <button type="submit" id="btn-register-submit" class="btn btn-primary btn-lg btn-block">注册并登录</button>
+      </form>
+
+      <div class="demo-box" id="demo-accounts-box">
+        <div class="demo-box-title">本地测试演示账号（点击快速填充）：</div>
+        <div class="demo-pills">
+          <button type="button" class="demo-pill" data-user="alice" data-pass="123456">林晓晴 (alice)</button>
+          <button type="button" class="demo-pill" data-user="bob" data-pass="123456">陈志远 (bob)</button>
+          <button type="button" class="demo-pill" data-user="charlie" data-pass="123456">周思敏 (charlie)</button>
+        </div>
+      </div>
+
+      <div class="auth-footer-link">
+        管理员请前往 <a href="/admin">后台管理入口 →</a>
+      </div>
+    </section>
+  </main>
+
+  <!-- 2. Lobby & History View -->
+  <div id="view-lobby" class="hidden">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="topbar-brand">
+          <span class="brand-mark" style="width:30px;height:30px;font-size:14px;">考</span>
+          <span>在线答题系统</span>
+        </div>
+        <nav class="topbar-nav">
+          <button type="button" id="lobby-tab-exams" class="nav-tab active">可参加考试</button>
+          <button type="button" id="lobby-tab-history" class="nav-tab">我的答题记录</button>
+        </nav>
+        <div class="topbar-user">
+          <div class="user-chip">
+            <div class="user-chip-name" id="user-display-name">-</div>
+            <div class="user-chip-dept" id="user-department">-</div>
+          </div>
+          <button type="button" id="btn-logout" class="btn btn-secondary btn-sm">退出登录</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="container">
+      <section id="panel-exams">
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">可参加考试</h1>
+            <p class="page-subtitle">选择试卷开始作答，系统将自动计时并实时保存草稿进度。</p>
+          </div>
+          <button type="button" id="btn-refresh-exams" class="btn btn-secondary btn-sm">刷新列表</button>
+        </div>
+        <div id="exam-list-grid" class="exam-grid"></div>
+      </section>
+
+      <section id="panel-history" class="hidden">
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">我的答题记录</h1>
+            <p class="page-subtitle">仅展示当前登录账号的提交记录与判分结果。</p>
+          </div>
+          <button type="button" id="btn-refresh-history" class="btn btn-secondary btn-sm">刷新记录</button>
+        </div>
+        <div class="card table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>试卷名称</th>
+                <th>得分 / 总分</th>
+                <th>分数线</th>
+                <th>结果</th>
+                <th>正确率</th>
+                <th>用时</th>
+                <th>提交时间</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="history-tbody"></tbody>
+          </table>
+          <div id="history-empty" class="empty-state hidden">
+            <h3>暂无答题记录</h3>
+            <p>前往“可参加考试”选择一套试卷完成作答吧。</p>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- 3. Exam Room View -->
+  <div id="view-exam" class="hidden">
+    <header class="exam-topbar">
+      <div class="exam-topbar-inner">
+        <div class="exam-topbar-left">
+          <button type="button" id="btn-exit-exam" class="btn btn-ghost btn-sm">← 返回</button>
+          <span id="exam-room-title" class="exam-topbar-title">-</span>
+          <span id="exam-progress-text" class="exam-progress-text tabular">已答 0 / 0</span>
+        </div>
+        <div class="exam-topbar-right">
+          <div id="exam-timer" class="timer-box tabular" title="剩余答题时间">
+            <span>⏱</span>
+            <span id="exam-timer-text">00:00</span>
+          </div>
+          <button type="button" id="btn-open-drawer" class="btn btn-secondary btn-sm nav-drawer-btn">答题卡</button>
+          <button type="button" id="btn-open-submit" class="btn btn-primary btn-sm">交卷</button>
+        </div>
+      </div>
+    </header>
+
+    <div class="exam-layout">
+      <main>
+        <article class="card question-card">
+          <div class="question-header">
+            <div class="question-meta">
+              <span id="q-index-label" class="question-index tabular">第 1 / 1 题</span>
+              <span id="q-type-badge" class="badge badge-primary">单选题</span>
+              <span id="q-score-badge" class="badge badge-neutral tabular">10 分</span>
+            </div>
+            <button type="button" id="btn-toggle-flag" class="btn btn-warning-outline btn-sm">
+              <span id="flag-icon">⚑</span>
+              <span id="flag-text">标记本题</span>
+            </button>
+          </div>
+
+          <div id="q-stem" class="question-stem"></div>
+          <div id="q-options" class="options-list"></div>
+
+          <div class="question-actions">
+            <button type="button" id="btn-prev-q" class="btn btn-secondary">← 上一题</button>
+            <button type="button" id="btn-mid-flag" class="btn btn-warning-outline">⚑ 标记本题</button>
+            <button type="button" id="btn-next-q" class="btn btn-primary">下一题 →</button>
+          </div>
+
+          <div class="shortcut-hint">
+            <span>快捷键：← / → 切换题目 · 数字键 1-4 选择选项 · M 标记本题</span>
+            <span id="autosave-status" class="autosave-status">草稿已就绪</span>
+          </div>
+        </article>
+      </main>
+
+      <div id="drawer-backdrop" class="drawer-backdrop"></div>
+      <aside id="navigator-panel" class="card navigator-panel" aria-label="题目总览">
+        <div class="navigator-header">
+          <h2 class="navigator-title">题目总览</h2>
+          <button type="button" id="btn-close-drawer" class="btn btn-ghost btn-sm nav-drawer-btn">关闭</button>
+        </div>
+        <div class="navigator-filters">
+          <button type="button" class="filter-chip active" data-nav-filter="all">全部</button>
+          <button type="button" class="filter-chip" data-nav-filter="unanswered">未答</button>
+          <button type="button" class="filter-chip" data-nav-filter="flagged">已标记</button>
+        </div>
+        <div id="navigator-grid" class="navigator-grid"></div>
+        <div class="navigator-legend">
+          <div class="legend-item"><span class="legend-swatch current"></span>当前题</div>
+          <div class="legend-item"><span class="legend-swatch answered"></span>已作答</div>
+          <div class="legend-item"><span class="legend-swatch"></span>未作答</div>
+          <div class="legend-item"><span class="legend-swatch flagged"></span>已标记</div>
+        </div>
+        <button type="button" id="btn-sidebar-submit" class="btn btn-primary btn-block" style="margin-top: 16px;">提交试卷</button>
+      </aside>
+    </div>
+  </div>
+
+  <!-- 4. Result & Review View -->
+  <div id="view-result" class="hidden">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="topbar-brand">
+          <span class="brand-mark" style="width:30px;height:30px;font-size:14px;">考</span>
+          <span>答题结果与解析</span>
+        </div>
+        <div class="topbar-user">
+          <button type="button" id="btn-result-back" class="btn btn-secondary btn-sm">返回考试大厅</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="container" style="max-width: 960px;">
+      <section id="result-hero" class="card result-hero passed">
+        <div class="result-top">
+          <div>
+            <span id="result-badge" class="badge badge-success">考核通过</span>
+            <h1 id="result-exam-title" class="result-verdict-title">-</h1>
+            <p id="result-meta-line" class="page-subtitle" style="margin-top:6px;">-</p>
+          </div>
+          <div class="result-score-box tabular">
+            <span id="result-score" class="result-score-num">0</span>
+            <span id="result-total" class="result-score-total">/ 100 分</span>
+          </div>
+        </div>
+
+        <div class="score-bar-wrap">
+          <div id="score-threshold-label" class="score-threshold-label tabular">及格线 60 分</div>
+          <div class="score-bar-track">
+            <div id="score-bar-fill" class="score-bar-fill passed" style="width:0%"></div>
+          </div>
+          <div id="score-threshold-marker" class="score-threshold-marker" style="left:60%"></div>
+        </div>
+
+        <div class="result-stats tabular">
+          <div class="stat-mini">
+            <div id="res-correct" class="stat-mini-val" style="color:var(--success)">0</div>
+            <div class="stat-mini-lbl">答对题数</div>
+          </div>
+          <div class="stat-mini">
+            <div id="res-wrong" class="stat-mini-val" style="color:var(--danger)">0</div>
+            <div class="stat-mini-lbl">答错题数</div>
+          </div>
+          <div class="stat-mini">
+            <div id="res-unanswered" class="stat-mini-val" style="color:var(--text-secondary)">0</div>
+            <div class="stat-mini-lbl">未作答题数</div>
+          </div>
+          <div class="stat-mini">
+            <div id="res-accuracy" class="stat-mini-val">0%</div>
+            <div class="stat-mini-lbl">正确率</div>
+          </div>
+        </div>
+
+        <div class="persist-note">
+          <span>✓ 答题记录已按 JSON 文件落盘保存：</span>
+          <code id="res-saved-file">-</code>
+        </div>
+      </section>
+
+      <div class="review-toolbar">
+        <h2 style="font-size:18px;font-weight:700;">逐题解析</h2>
+        <div class="toolbar-group">
+          <button type="button" class="filter-chip active" data-review-filter="all" style="flex:none;padding:6px 12px;">全部题目</button>
+          <button type="button" class="filter-chip" data-review-filter="wrong" style="flex:none;padding:6px 12px;">仅看错题/未答</button>
+          <button type="button" class="filter-chip" data-review-filter="flagged" style="flex:none;padding:6px 12px;">仅看标记题</button>
+        </div>
+      </div>
+      <div id="review-list" class="review-list"></div>
+    </main>
+  </div>
+
+  <!-- Submit Confirm Modal -->
+  <div id="submit-modal" class="modal-backdrop hidden">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="submit-modal-title">
+      <div class="modal-header">
+        <h3 id="submit-modal-title" class="modal-title">确认交卷</h3>
+        <button type="button" id="btn-close-submit-modal" class="btn btn-ghost btn-sm">✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="submit-summary-text" style="margin-bottom:14px;color:var(--text-secondary);"></p>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+          <button type="button" id="btn-jump-unanswered" class="btn btn-secondary btn-sm hidden">前往第一道未答题目</button>
+          <button type="button" id="btn-jump-flagged" class="btn btn-warning-outline btn-sm hidden">前往第一道标记题目</button>
+        </div>
+        <p class="form-hint">交卷后系统将立即判分并将本次答题记录保存为独立 JSON 文件。</p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="btn-cancel-submit" class="btn btn-secondary">继续答题</button>
+        <button type="button" id="btn-confirm-submit" class="btn btn-primary">确认提交并查看分数</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/js/api.js"></script>
+  <script src="/js/app.js"></script>
+</body>
+</html>

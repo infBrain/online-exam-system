@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+
+# Environment & OS
+.env
+.env.*
+.DS_Store
+Thumbs.db
+*.log
+
+# Per-user exam answer records & runtime state (persisted locally on disk, never push to GitHub)
+data/records/*.json
+data/records/**/*.json
+data/records/**/*.tmp
+data/drafts/
+data/sessions.json
+data/users.json
+data/exams.json
+!data/records/.gitkeep

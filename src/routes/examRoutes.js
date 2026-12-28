@@ -1,0 +1,242 @@
+const express = require('express');
+const crypto = require('crypto');
+const { requireCandidate } = require('../auth');
+const {
+  loadExams,
+  loadDraft,
+  saveDraft,
+  deleteDraft,
+  saveRecordToDisk,
+  listUserRecords,
+  findRecordById
+} = require('../storage');
+const { stripExamForCandidate, gradeSubmission } = require('../grader');
+
+const router = express.Router();
+
+router.use('/api/exam', requireCandidate);
+
+// List available exams with current user's status
+router.get('/api/exam/exams', (req, res) => {
+  const exams = loadExams().filter((e) => e.enabled);
+  const myRecords = listUserRecords(req.user.id);
+
+  const list = exams.map((exam) => {
+    const attempts = myRecords.filter((r) => r.examId === exam.id);
+    const draft = loadDraft(req.user.id, exam.id);
+    const latest = attempts[0] || null;
+    const bestScore = attempts.length > 0
+      ? Math.max(...attempts.map((a) => a.score))
+      : null;
+    const everPassed = attempts.some((a) => a.passed);
+
+    return {
+      id: exam.id,
+      title: exam.title,
+      description: exam.description,
+      durationMinutes: exam.durationMinutes,
+      totalScore: exam.totalScore,
+      passingScore: exam.passingScore,
+      allowRetake: exam.allowRetake,
+      questionCount: exam.questions.length,
+      hasDraft: Boolean(draft),
+      attemptCount: attempts.length,
+      latestRecordId: latest ? latest.recordId : null,
+      latestScore: latest ? latest.score : null,
+      latestPassed: latest ? latest.passed : null,
+      bestScore,
+      everPassed
+    };
+  });
+
+  return res.json({ exams: list });
+});
+
+// Start or resume an exam (answers/explanations strictly stripped)
+router.post('/api/exam/exams/:examId/start', (req, res) => {
+  const exams = loadExams();
+  const exam = exams.find((e) => e.id === req.params.examId && e.enabled);
+  if (!exam) {
+    return res.status(404).json({ error: '试卷不存在或已下线' });
+  }
+
+  const myAttempts = listUserRecords(req.user.id).filter((r) => r.examId === exam.id);
+  const forceNew = Boolean(req.body?.restart);
+  let draft = loadDraft(req.user.id, exam.id);
+
+  if (!draft && !exam.allowRetake && myAttempts.length > 0) {
+    return res.status(403).json({ error: '该试卷不允许重复作答' });
+  }
+
+  if (forceNew && draft) {
+    if (!exam.allowRetake && myAttempts.length > 0) {
+      return res.status(403).json({ error: '该试卷不允许重复作答' });
+    }
+    deleteDraft(req.user.id, exam.id);
+    draft = null;
+  }
+
+  const nowMs = Date.now();
+  if (!draft) {
+    const durationMs = exam.durationMinutes * 60 * 1000;
+    draft = {
+      userId: req.user.id,
+      examId: exam.id,
+      startedAt: new Date(nowMs).toISOString(),
+      expiresAt: new Date(nowMs + durationMs).toISOString(),
+      answers: {},
+      flagged: [],
+      currentIndex: 0,
+      updatedAt: new Date(nowMs).toISOString()
+    };
+    saveDraft(req.user.id, exam.id, draft);
+  }
+
+  return res.json({
+    exam: stripExamForCandidate(exam),
+    draft: {
+      startedAt: draft.startedAt,
+      expiresAt: draft.expiresAt,
+      answers: draft.answers || {},
+      flagged: Array.isArray(draft.flagged) ? draft.flagged : [],
+      currentIndex: Number(draft.currentIndex) || 0
+    },
+    serverNow: new Date(nowMs).toISOString()
+  });
+});
+
+// Save in-progress draft answers, flags, and current question index
+router.put('/api/exam/exams/:examId/draft', (req, res) => {
+  const exams = loadExams();
+  const exam = exams.find((e) => e.id === req.params.examId && e.enabled);
+  if (!exam) {
+    return res.status(404).json({ error: '试卷不存在或已下线' });
+  }
+
+  let draft = loadDraft(req.user.id, exam.id);
+  const nowMs = Date.now();
+  if (!draft) {
+    draft = {
+      userId: req.user.id,
+      examId: exam.id,
+      startedAt: new Date(nowMs).toISOString(),
+      expiresAt: new Date(nowMs + exam.durationMinutes * 60 * 1000).toISOString(),
+      answers: {},
+      flagged: [],
+      currentIndex: 0
+    };
+  }
+
+  if (req.body?.answers && typeof req.body.answers === 'object' && !Array.isArray(req.body.answers)) {
+    draft.answers = req.body.answers;
+  }
+  if (Array.isArray(req.body?.flagged)) {
+    const validIds = new Set(exam.questions.map((q) => q.id));
+    draft.flagged = [...new Set(req.body.flagged.filter((id) => validIds.has(id)))];
+  }
+  if (req.body?.currentIndex !== undefined) {
+    const idx = Number(req.body.currentIndex);
+    if (Number.isInteger(idx) && idx >= 0 && idx < exam.questions.length) {
+      draft.currentIndex = idx;
+    }
+  }
+  draft.updatedAt = new Date(nowMs).toISOString();
+  saveDraft(req.user.id, exam.id, draft);
+
+  return res.json({ ok: true, updatedAt: draft.updatedAt });
+});
+
+// Submit exam, grade, and persist per-user JSON record to disk
+router.post('/api/exam/exams/:examId/submit', (req, res) => {
+  const exams = loadExams();
+  const exam = exams.find((e) => e.id === req.params.examId);
+  if (!exam) {
+    return res.status(404).json({ error: '试卷不存在' });
+  }
+
+  const myAttempts = listUserRecords(req.user.id).filter((r) => r.examId === exam.id);
+  if (!exam.allowRetake && myAttempts.length > 0) {
+    return res.status(403).json({ error: '该试卷不允许重复交卷' });
+  }
+
+  const draft = loadDraft(req.user.id, exam.id);
+  const nowMs = Date.now();
+  const submittedAt = new Date(nowMs).toISOString();
+  const startedAt = draft?.startedAt || req.body?.startedAt || submittedAt;
+  const startedMs = new Date(startedAt).getTime();
+  const rawDurationSec = Number.isFinite(startedMs)
+    ? Math.max(1, Math.round((nowMs - startedMs) / 1000))
+    : 0;
+  const maxDurationSec = exam.durationMinutes * 60;
+  const durationSeconds = Math.min(rawDurationSec, maxDurationSec + 30);
+
+  const answers = (req.body?.answers && typeof req.body.answers === 'object' && !Array.isArray(req.body.answers))
+    ? req.body.answers
+    : (draft?.answers || {});
+  const flagged = Array.isArray(req.body?.flagged)
+    ? req.body.flagged
+    : (draft?.flagged || []);
+  const submitReason = req.body?.submitReason === 'timeout' ? 'timeout' : 'manual';
+
+  const graded = gradeSubmission(exam, answers, flagged);
+  const recordId = `rec_${nowMs.toString(36)}_${crypto.randomUUID().slice(0, 6)}`;
+
+  const recordPayload = {
+    recordId,
+    userId: req.user.id,
+    username: req.user.username,
+    displayName: req.user.displayName,
+    department: req.user.department,
+    examId: exam.id,
+    examTitle: exam.title,
+    startedAt,
+    submittedAt,
+    durationSeconds,
+    submitReason,
+    ...graded,
+    answers,
+    flagged
+  };
+
+  const { record: persisted } = saveRecordToDisk(recordPayload);
+  deleteDraft(req.user.id, exam.id);
+
+  return res.status(201).json({ record: persisted });
+});
+
+// List only the authenticated candidate's own records
+router.get('/api/exam/records', (req, res) => {
+  const records = listUserRecords(req.user.id).map((r) => ({
+    recordId: r.recordId,
+    examId: r.examId,
+    examTitle: r.examTitle,
+    score: r.score,
+    totalScore: r.totalScore,
+    passingScore: r.passingScore,
+    passed: r.passed,
+    correctCount: r.correctCount,
+    wrongCount: r.wrongCount,
+    unansweredCount: r.unansweredCount,
+    totalQuestions: r.totalQuestions,
+    accuracy: r.accuracy,
+    durationSeconds: r.durationSeconds,
+    submitReason: r.submitReason,
+    submittedAt: r.submittedAt,
+    savedFile: r.savedFile
+  }));
+  return res.json({ records });
+});
+
+// Retrieve a single record (strictly enforcing user ownership)
+router.get('/api/exam/records/:recordId', (req, res) => {
+  const record = findRecordById(req.params.recordId);
+  if (!record) {
+    return res.status(404).json({ error: '答题记录不存在' });
+  }
+  if (record.userId !== req.user.id) {
+    return res.status(403).json({ error: '无权查看其他考生的答题记录' });
+  }
+  return res.json({ record });
+});
+
+module.exports = router;
