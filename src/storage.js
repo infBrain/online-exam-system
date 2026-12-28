@@ -539,6 +539,38 @@ function listUserDraftExamIds(userId) {
     .map((r) => r.exam_id);
 }
 
+function claimDraft(userId, examId) {
+  const d = getDb();
+  return d.transaction((uid, eid) => {
+    const row = d.prepare('SELECT * FROM drafts WHERE user_id = ? AND exam_id = ?').get(uid, eid);
+    if (!row) return null;
+    d.prepare('DELETE FROM drafts WHERE user_id = ? AND exam_id = ?').run(uid, eid);
+    return rowToDraft(row);
+  })(String(userId), String(examId));
+}
+
+function claimExpiredDrafts(cutoffIso, userId = null) {
+  const d = getDb();
+  return d.transaction((cutoff, uid) => {
+    const rows = uid
+      ? d.prepare('SELECT * FROM drafts WHERE user_id = ? AND expires_at IS NOT NULL AND expires_at <= ?').all(uid, cutoff)
+      : d.prepare('SELECT * FROM drafts WHERE expires_at IS NOT NULL AND expires_at <= ?').all(cutoff);
+    if (rows.length === 0) return [];
+    const del = d.prepare('DELETE FROM drafts WHERE user_id = ? AND exam_id = ?');
+    for (const r of rows) del.run(r.user_id, r.exam_id);
+    return rows.map(rowToDraft);
+  })(String(cutoffIso), userId ? String(userId) : null);
+}
+
+function findRecentTimeoutRecord(userId, examId, sinceIso) {
+  const r = getDb()
+    .prepare(
+      "SELECT payload_json FROM records WHERE user_id = ? AND exam_id = ? AND submit_reason = 'timeout' AND submitted_at >= ? ORDER BY submitted_at DESC LIMIT 1"
+    )
+    .get(String(userId), String(examId), String(sinceIso));
+  return r ? JSON.parse(r.payload_json) : null;
+}
+
 // ---------- Records ----------
 function getUserRecordDir(username, userId) {
   const safeUsername = sanitizeSegment(username, 'user');
@@ -789,6 +821,9 @@ module.exports = {
   saveDraft,
   deleteDraft,
   listUserDraftExamIds,
+  claimDraft,
+  claimExpiredDrafts,
+  findRecentTimeoutRecord,
   getUserRecordDir,
   saveRecordToDisk,
   listUserRecords,

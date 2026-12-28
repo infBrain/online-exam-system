@@ -325,6 +325,10 @@ test('Candidate registration: email account, double confirmation, department dro
   const post = (override) => reqJson('/api/auth/register', { method: 'POST', body: { ...valid, ...override } });
 
   assert.equal((await post({ username: 'notemail', confirmUsername: 'notemail' })).status, 400);
+  assert.equal((await post({ username: 'a..b@cstcloud.cn', confirmUsername: 'a..b@cstcloud.cn' })).status, 400);
+  assert.equal((await post({ username: '.a@cstcloud.cn', confirmUsername: '.a@cstcloud.cn' })).status, 400);
+  assert.equal((await post({ username: 'a@-cstcloud.cn', confirmUsername: 'a@-cstcloud.cn' })).status, 400);
+  assert.equal((await post({ username: 'a@cstcloud.123', confirmUsername: 'a@cstcloud.123' })).status, 400);
   assert.equal((await post({ confirmUsername: 'other@cstcloud.cn' })).status, 400);
   assert.equal((await post({ confirmPassword: 'different' })).status, 400);
   assert.equal((await post({ password: '123', confirmPassword: '123' })).status, 400);
@@ -390,20 +394,43 @@ test('Security: RSA password transport, anti-replay, headers, CSRF, brute-force 
   });
   assert.equal(reg.status, 201);
 
-  // Weak password (no digit) rejected even when encrypted
-  const weak = await reqJson('/api/auth/register', {
+  // Verify database never stores plaintext password (stored as salt:scryptHash)
+  const Database = require('better-sqlite3');
+  const checkDb = new Database(path.join(tmpDir, 'exam.db'), { readonly: true });
+  const stored = checkDb.prepare('SELECT password_hash FROM users WHERE username_lower = ?').get(email);
+  checkDb.close();
+  assert.ok(stored && /^[0-9a-f]{32}:[0-9a-f]{128}$/.test(stored.password_hash));
+  assert.equal(stored.password_hash.includes('Passw0rdEnc'), false);
+
+  // Too-short password (< 6 chars) rejected even when encrypted
+  const shortPw = await reqJson('/api/auth/register', {
     method: 'POST',
     body: {
-      username: 'weak.user@cstcloud.cn',
-      confirmUsername: 'weak.user@cstcloud.cn',
-      displayName: 'weak',
+      username: 'short.user@cstcloud.cn',
+      confirmUsername: 'short.user@cstcloud.cn',
+      displayName: 'short',
       department: dept,
-      encryptedPassword: encryptWithKey(keyInfo, 'onlyletters'),
-      encryptedConfirmPassword: encryptWithKey(keyInfo, 'onlyletters'),
+      encryptedPassword: encryptWithKey(keyInfo, '12345'),
+      encryptedConfirmPassword: encryptWithKey(keyInfo, '12345'),
       keyId: keyInfo.keyId
     }
   });
-  assert.equal(weak.status, 400);
+  assert.equal(shortPw.status, 400);
+
+  // 6-character password succeeds when encrypted
+  const sixChar = await reqJson('/api/auth/register', {
+    method: 'POST',
+    body: {
+      username: 'sixchar.user@cstcloud.cn',
+      confirmUsername: 'sixchar.user@cstcloud.cn',
+      displayName: 'sixchar',
+      department: dept,
+      encryptedPassword: encryptWithKey(keyInfo, '123456'),
+      encryptedConfirmPassword: encryptWithKey(keyInfo, '123456'),
+      keyId: keyInfo.keyId
+    }
+  });
+  assert.equal(sixChar.status, 201);
 
   // Encrypted login works once, replay of the same ciphertext is rejected
   const cipher = encryptWithKey(keyInfo, 'Passw0rdEnc');
@@ -579,6 +606,25 @@ test('Concurrency: 200 candidates login, start, save draft and submit simultaneo
   assert.equal(dash.status, 200);
   assert.ok(dash.data.summary.participatedUsers >= N);
 
+  // Verify admin pagination on users & records
+  const pagedUsers = await reqJson('/api/admin/users?page=2&pageSize=20', { cookie: adminCookie });
+  assert.equal(pagedUsers.status, 200);
+  assert.equal(pagedUsers.data.users.length, 20);
+  assert.equal(pagedUsers.data.page, 2);
+  assert.equal(pagedUsers.data.pageSize, 20);
+  assert.ok(pagedUsers.data.total >= N);
+  assert.equal(pagedUsers.data.totalPages, Math.ceil(pagedUsers.data.total / 20));
+
+  const pagedRecs = await reqJson(`/api/admin/records?examId=${examId}&page=3&pageSize=15`, { cookie: adminCookie });
+  assert.equal(pagedRecs.status, 200);
+  assert.equal(pagedRecs.data.records.length, 15);
+  assert.equal(pagedRecs.data.page, 3);
+  assert.ok(pagedRecs.data.total >= N);
+
+  const clampedRecs = await reqJson(`/api/admin/records?examId=${examId}&page=999&pageSize=20`, { cookie: adminCookie });
+  assert.equal(clampedRecs.status, 200);
+  assert.equal(clampedRecs.data.page, clampedRecs.data.totalPages);
+
   // JSON archive copies were written for every submission
   const files = [];
   (function walk(dir) {
@@ -589,4 +635,104 @@ test('Concurrency: 200 candidates login, start, save draft and submit simultaneo
     }
   })(path.join(tmpDir, 'records'));
   assert.ok(files.length >= N);
+});
+
+test('Server-side auto-submit: expired drafts are graded even when browser is closed, without duplicates', async () => {
+  const { sweepExpiredDrafts } = require('../src/autoSubmit');
+  const Database = require('better-sqlite3');
+  const examId = 'exam-security-compliance';
+
+  // Register a dedicated candidate
+  const email = 'autosubmit.user@cstcloud.cn';
+  const reg = await reqJson('/api/auth/register', {
+    method: 'POST',
+    body: {
+      username: email,
+      confirmUsername: email,
+      displayName: '离线自动交卷测试',
+      department: '科技云运行与技术发展部',
+      password: 'password123',
+      confirmPassword: 'password123'
+    }
+  });
+  assert.equal(reg.status, 201);
+  const cookie = reg.cookie;
+  const userId = reg.data.user.id;
+
+  // 1. Start exam, save 2 correct answers (sec-q1=C, sec-q2=C -> 30 points), then "close browser"
+  assert.equal((await reqJson(`/api/exam/exams/${examId}/start`, { method: 'POST', cookie })).status, 200);
+  assert.equal(
+    (await reqJson(`/api/exam/exams/${examId}/draft`, {
+      method: 'PUT',
+      cookie,
+      body: { answers: { 'sec-q1': 'C', 'sec-q2': 'C' }, flagged: ['sec-q3'], currentIndex: 2 }
+    })).status,
+    200
+  );
+
+  // Force draft expiry in SQLite (30 seconds ago)
+  const db = new Database(path.join(tmpDir, 'exam.db'));
+  const pastIso = new Date(Date.now() - 30 * 1000).toISOString();
+  db.prepare('UPDATE drafts SET expires_at = ? WHERE user_id = ? AND exam_id = ?').run(pastIso, userId, examId);
+  db.close();
+
+  // Trigger server-side sweeper (same function run by background timer)
+  const finalized = await sweepExpiredDrafts({ graceMs: 0 });
+  assert.equal(finalized.length, 1);
+  assert.equal(finalized[0].userId, userId);
+  assert.equal(finalized[0].score, 30);
+  assert.equal(finalized[0].submitReason, 'timeout');
+
+  // Verify candidate history shows the auto-submitted record
+  const hist = await reqJson('/api/exam/records', { cookie });
+  assert.equal(hist.status, 200);
+  assert.equal(hist.data.records.length, 1);
+  assert.equal(hist.data.records[0].recordId, finalized[0].recordId);
+  assert.equal(hist.data.records[0].score, 30);
+
+  // Late timeout submit from a waking tab must NOT create a duplicate record
+  const lateTimeout = await reqJson(`/api/exam/exams/${examId}/submit`, {
+    method: 'POST',
+    cookie,
+    body: { answers: { 'sec-q1': 'C', 'sec-q2': 'C', 'sec-q3': 'B' }, submitReason: 'timeout' }
+  });
+  assert.equal(lateTimeout.status, 200);
+  assert.equal(lateTimeout.data.alreadyAutoSubmitted, true);
+  assert.equal(lateTimeout.data.record.recordId, finalized[0].recordId);
+
+  // 2. While retaking an exam (active draft exists), candidate cannot view previous record explanation
+  assert.equal((await reqJson(`/api/exam/exams/${examId}/start`, { method: 'POST', cookie })).status, 200);
+  const blockedReview = await reqJson(`/api/exam/records/${finalized[0].recordId}`, { cookie });
+  assert.equal(blockedReview.status, 403);
+  const histDuringRetake = await reqJson('/api/exam/records', { cookie });
+  assert.equal(histDuringRetake.data.records[0].canReview, false);
+
+  // Late PUT /draft after deadline rejects new answers and auto-submits previously saved draft
+  assert.equal(
+    (await reqJson(`/api/exam/exams/${examId}/draft`, {
+      method: 'PUT',
+      cookie,
+      body: { answers: { 'sec-q1': 'C' }, flagged: [], currentIndex: 1 }
+    })).status,
+    200
+  );
+  const db2 = new Database(path.join(tmpDir, 'exam.db'));
+  db2.prepare('UPDATE drafts SET expires_at = ? WHERE user_id = ? AND exam_id = ?').run(pastIso, userId, examId);
+  db2.close();
+
+  const lateDraft = await reqJson(`/api/exam/exams/${examId}/draft`, {
+    method: 'PUT',
+    cookie,
+    body: { answers: { 'sec-q1': 'C', 'sec-q2': 'C', 'sec-q3': 'B' }, flagged: [], currentIndex: 3 }
+  });
+  assert.equal(lateDraft.status, 409);
+  assert.equal(lateDraft.data.autoSubmitted, true);
+  assert.equal(lateDraft.data.record.score, 15);
+  assert.equal(lateDraft.data.record.submitReason, 'timeout');
+
+  // Once retake finishes (draft cleared), viewing previous explanation is allowed again
+  const allowedReview = await reqJson(`/api/exam/records/${finalized[0].recordId}`, { cookie });
+  assert.equal(allowedReview.status, 200);
+  const histAfterRetake = await reqJson('/api/exam/records', { cookie });
+  assert.equal(histAfterRetake.data.records.every((r) => r.canReview === true), true);
 });

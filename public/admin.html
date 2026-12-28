@@ -82,7 +82,7 @@
           <h1 id="admin-view-title" class="admin-view-title">数据看板</h1>
         </div>
         <div class="toolbar-group">
-          <button type="button" id="btn-topbar-export" class="btn btn-primary btn-sm">导出 Excel</button>
+          <button type="button" id="btn-topbar-export" class="btn btn-primary btn-sm hidden">导出全部 Excel</button>
         </div>
       </header>
 
@@ -261,6 +261,7 @@
               </thead>
               <tbody id="admin-users-tbody"></tbody>
             </table>
+            <div id="users-pagination" class="pagination-bar hidden"></div>
           </div>
         </section>
 
@@ -277,13 +278,6 @@
                 <option value="failed">仅未通过</option>
               </select>
               <input id="rec-search-input" class="form-input" type="search" placeholder="搜索考生或试卷">
-            </div>
-            <div class="toolbar-group">
-              <label class="checkbox-label">
-                <input id="rec-include-unsubmitted" type="checkbox" checked>
-                导出含未作答考生
-              </label>
-              <button type="button" id="btn-export-excel" class="btn btn-success btn-sm">导出 Excel (.xlsx)</button>
             </div>
           </div>
 
@@ -307,8 +301,9 @@
             </table>
             <div id="admin-records-empty" class="empty-state hidden">
               <h3>暂无符合条件的答题记录</h3>
-              <p>考生交卷后，答题记录将自动落盘并在此展示。</p>
+              <p>考生交卷后，答题记录将自动保存并在此展示。</p>
             </div>
+            <div id="records-pagination" class="pagination-bar hidden"></div>
           </div>
         </section>
       </main>

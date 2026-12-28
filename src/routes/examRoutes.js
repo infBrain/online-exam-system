@@ -1,5 +1,4 @@
 const express = require('express');
-const crypto = require('crypto');
 const { requireCandidate } = require('../auth');
 const {
   loadExams,
@@ -7,19 +6,27 @@ const {
   loadDraft,
   saveDraft,
   deleteDraft,
+  claimDraft,
+  findRecentTimeoutRecord,
   listUserDraftExamIds,
-  saveRecordToDisk,
   listUserRecords,
   findRecordById
 } = require('../storage');
-const { stripExamForCandidate, gradeSubmission } = require('../grader');
+const { stripExamForCandidate } = require('../grader');
+const {
+  buildAndSaveSubmission,
+  finalizeExpiredDraft,
+  sweepExpiredDrafts
+} = require('../autoSubmit');
 
 const router = express.Router();
 
 router.use('/api/exam', requireCandidate);
 
 // List available exams with current user's status
-router.get('/api/exam/exams', (req, res) => {
+router.get('/api/exam/exams', async (req, res) => {
+  await sweepExpiredDrafts({ graceMs: 0, userId: req.user.id });
+
   const exams = loadExams({ enabledOnly: true });
   const myRecords = listUserRecords(req.user.id);
   const draftExamIds = new Set(listUserDraftExamIds(req.user.id));
@@ -56,15 +63,34 @@ router.get('/api/exam/exams', (req, res) => {
 });
 
 // Start or resume an exam (answers/explanations strictly stripped)
-router.post('/api/exam/exams/:examId/start', (req, res) => {
+router.post('/api/exam/exams/:examId/start', async (req, res) => {
   const exam = findExamById(req.params.examId);
   if (!exam || !exam.enabled) {
     return res.status(404).json({ error: '试卷不存在或已下线' });
   }
 
+  const nowMs = Date.now();
+  let draft = loadDraft(req.user.id, exam.id);
+
+  // If the candidate has an already-expired draft, finalize it immediately on the server
+  if (draft && draft.expiresAt && new Date(draft.expiresAt).getTime() <= nowMs) {
+    const claimed = claimDraft(req.user.id, exam.id);
+    if (claimed) {
+      try {
+        const record = await finalizeExpiredDraft(claimed);
+        if (record) {
+          return res.json({ autoSubmitted: true, record });
+        }
+      } catch (err) {
+        console.error('[start] failed to auto-submit expired draft:', err);
+        return res.status(500).json({ error: '超时自动交卷失败，请重试' });
+      }
+    }
+    draft = null;
+  }
+
   const myAttempts = listUserRecords(req.user.id).filter((r) => r.examId === exam.id);
   const forceNew = Boolean(req.body?.restart);
-  let draft = loadDraft(req.user.id, exam.id);
 
   if (!draft && !exam.allowRetake && myAttempts.length > 0) {
     return res.status(403).json({ error: '该试卷不允许重复作答' });
@@ -78,7 +104,6 @@ router.post('/api/exam/exams/:examId/start', (req, res) => {
     draft = null;
   }
 
-  const nowMs = Date.now();
   if (!draft) {
     const durationMs = exam.durationMinutes * 60 * 1000;
     draft = {
@@ -108,7 +133,7 @@ router.post('/api/exam/exams/:examId/start', (req, res) => {
 });
 
 // Save in-progress draft answers, flags, and current question index
-router.put('/api/exam/exams/:examId/draft', (req, res) => {
+router.put('/api/exam/exams/:examId/draft', async (req, res) => {
   const exam = findExamById(req.params.examId);
   if (!exam || !exam.enabled) {
     return res.status(404).json({ error: '试卷不存在或已下线' });
@@ -116,6 +141,28 @@ router.put('/api/exam/exams/:examId/draft', (req, res) => {
 
   let draft = loadDraft(req.user.id, exam.id);
   const nowMs = Date.now();
+
+  // Reject late draft writes after deadline (+3s network tolerance) and finalize saved draft
+  if (draft && draft.expiresAt && new Date(draft.expiresAt).getTime() + 3000 < nowMs) {
+    const claimed = claimDraft(req.user.id, exam.id);
+    let record = null;
+    if (claimed) {
+      try {
+        record = await finalizeExpiredDraft(claimed);
+      } catch (err) {
+        console.error('[draft] failed to finalize expired draft:', err);
+      }
+    } else {
+      const sinceIso = new Date(nowMs - 10 * 60 * 1000).toISOString();
+      record = findRecentTimeoutRecord(req.user.id, exam.id, sinceIso);
+    }
+    return res.status(409).json({
+      error: '考试时间已到，系统已按已作答内容自动交卷',
+      autoSubmitted: true,
+      record
+    });
+  }
+
   if (!draft) {
     draft = {
       userId: req.user.id,
@@ -147,11 +194,23 @@ router.put('/api/exam/exams/:examId/draft', (req, res) => {
   return res.json({ ok: true, updatedAt: draft.updatedAt });
 });
 
-// Submit exam, grade, and persist per-user JSON record to disk
+// Submit exam, grade, and persist record
 router.post('/api/exam/exams/:examId/submit', async (req, res) => {
   const exam = findExamById(req.params.examId);
   if (!exam) {
     return res.status(404).json({ error: '试卷不存在' });
+  }
+
+  const submitReason = req.body?.submitReason === 'timeout' ? 'timeout' : 'manual';
+  const claimedDraft = claimDraft(req.user.id, exam.id);
+
+  // If the server-side sweeper already auto-submitted this expired attempt, return that record without duplicating
+  if (!claimedDraft && submitReason === 'timeout') {
+    const sinceIso = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+    const existing = findRecentTimeoutRecord(req.user.id, exam.id, sinceIso);
+    if (existing) {
+      return res.status(200).json({ record: existing, alreadyAutoSubmitted: true });
+    }
   }
 
   const myAttempts = listUserRecords(req.user.id).filter((r) => r.examId === exam.id);
@@ -159,59 +218,33 @@ router.post('/api/exam/exams/:examId/submit', async (req, res) => {
     return res.status(403).json({ error: '该试卷不允许重复交卷' });
   }
 
-  const draft = loadDraft(req.user.id, exam.id);
-  const nowMs = Date.now();
-  const submittedAt = new Date(nowMs).toISOString();
-  const startedAt = draft?.startedAt || req.body?.startedAt || submittedAt;
-  const startedMs = new Date(startedAt).getTime();
-  const rawDurationSec = Number.isFinite(startedMs)
-    ? Math.max(1, Math.round((nowMs - startedMs) / 1000))
-    : 0;
-  const maxDurationSec = exam.durationMinutes * 60;
-  const durationSeconds = Math.min(rawDurationSec, maxDurationSec + 30);
-
-  const answers = (req.body?.answers && typeof req.body.answers === 'object' && !Array.isArray(req.body.answers))
-    ? req.body.answers
-    : (draft?.answers || {});
-  const flagged = Array.isArray(req.body?.flagged)
-    ? req.body.flagged
-    : (draft?.flagged || []);
-  const submitReason = req.body?.submitReason === 'timeout' ? 'timeout' : 'manual';
-
-  const graded = gradeSubmission(exam, answers, flagged);
-  const recordId = `rec_${nowMs.toString(36)}_${crypto.randomUUID().slice(0, 6)}`;
-
-  const recordPayload = {
-    recordId,
-    userId: req.user.id,
-    username: req.user.username,
-    displayName: req.user.displayName,
-    department: req.user.department,
-    examId: exam.id,
-    examTitle: exam.title,
-    startedAt,
-    submittedAt,
-    durationSeconds,
-    submitReason,
-    ...graded,
-    answers,
-    flagged
-  };
-
-  let persisted;
   try {
-    ({ record: persisted } = await saveRecordToDisk(recordPayload));
+    const persisted = await buildAndSaveSubmission({
+      user: req.user,
+      exam,
+      draft: claimedDraft,
+      answers: req.body?.answers,
+      flagged: req.body?.flagged,
+      submitReason,
+      startedAtOverride: req.body?.startedAt
+    });
+    return res.status(201).json({ record: persisted });
   } catch (err) {
+    if (claimedDraft) {
+      try {
+        saveDraft(req.user.id, exam.id, claimedDraft);
+      } catch {}
+    }
     console.error('[submit] failed to persist record:', err);
     return res.status(500).json({ error: '保存答题记录失败，请重试' });
   }
-  deleteDraft(req.user.id, exam.id);
-
-  return res.status(201).json({ record: persisted });
 });
 
 // List only the authenticated candidate's own records
-router.get('/api/exam/records', (req, res) => {
+router.get('/api/exam/records', async (req, res) => {
+  await sweepExpiredDrafts({ graceMs: 0, userId: req.user.id });
+
+  const activeDraftExamIds = new Set(listUserDraftExamIds(req.user.id));
   const records = listUserRecords(req.user.id).map((r) => ({
     recordId: r.recordId,
     examId: r.examId,
@@ -228,19 +261,25 @@ router.get('/api/exam/records', (req, res) => {
     durationSeconds: r.durationSeconds,
     submitReason: r.submitReason,
     submittedAt: r.submittedAt,
-    savedFile: r.savedFile
+    savedFile: r.savedFile,
+    canReview: !activeDraftExamIds.has(r.examId)
   }));
   return res.json({ records });
 });
 
-// Retrieve a single record (strictly enforcing user ownership)
-router.get('/api/exam/records/:recordId', (req, res) => {
+// Retrieve a single record (strictly enforcing user ownership & blocking review during active retake)
+router.get('/api/exam/records/:recordId', async (req, res) => {
+  await sweepExpiredDrafts({ graceMs: 0, userId: req.user.id });
+
   const record = findRecordById(req.params.recordId);
   if (!record) {
     return res.status(404).json({ error: '答题记录不存在' });
   }
   if (record.userId !== req.user.id) {
     return res.status(403).json({ error: '无权查看其他考生的答题记录' });
+  }
+  if (loadDraft(req.user.id, record.examId)) {
+    return res.status(403).json({ error: '该试卷正在作答中，交卷前暂不可查看解析' });
   }
   return res.json({ record });
 });

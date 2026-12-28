@@ -3,9 +3,9 @@ const crypto = require('crypto');
 const {
   CANDIDATE_COOKIE,
   ADMIN_COOKIE,
-  EMAIL_REGEX,
+  isValidEmail,
   DEPARTMENTS,
-  PASSWORD_COMPLEXITY_REGEX
+  MIN_PASSWORD_LENGTH
 } = require('../config');
 const { findUserByUsername, createUser, logSecurityEvent } = require('../storage');
 const {
@@ -122,14 +122,14 @@ router.post('/api/auth/register', authBurstLimiter, async (req, res) => {
       encryptedField: 'encryptedConfirmPassword'
     });
 
-    if (!EMAIL_REGEX.test(username) || username.length > 254) {
+    if (!isValidEmail(username)) {
       return res.status(400).json({ error: '注册账号必须为有效的邮箱地址' });
     }
     if (!confirmUsername || username !== confirmUsername) {
       return res.status(400).json({ error: '两次输入的邮箱账号不一致' });
     }
-    if (!PASSWORD_COMPLEXITY_REGEX.test(password)) {
-      return res.status(400).json({ error: '密码须为 8-128 位，且同时包含字母和数字' });
+    if (password.length < MIN_PASSWORD_LENGTH) {
+      return res.status(400).json({ error: `密码长度至少为 ${MIN_PASSWORD_LENGTH} 位` });
     }
     if (password !== confirmPassword) {
       return res.status(400).json({ error: '两次输入的密码不一致' });

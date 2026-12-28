@@ -2,10 +2,10 @@ const express = require('express');
 const fs = require('fs');
 const crypto = require('crypto');
 const multer = require('multer');
-const { SAMPLE_EXAM_FILE, EMAIL_REGEX } = require('../config');
+const { SAMPLE_EXAM_FILE, isValidEmail } = require('../config');
 
 function isValidUsername(u) {
-  return /^[a-zA-Z0-9_-]{3,32}$/.test(u) || (EMAIL_REGEX.test(u) && u.length <= 254);
+  return /^[a-zA-Z0-9_-]{3,32}$/.test(u) || isValidEmail(u);
 }
 const { requireAdmin, hashPassword, sanitizeUser, destroyAllUserSessions } = require('../auth');
 const { SecurityError, extractPassword } = require('../security');
@@ -30,6 +30,7 @@ const {
 } = require('../storage');
 const { validateAndNormalizeExamPayload } = require('../grader');
 const { generateScoreExcel } = require('../excelExporter');
+const { sweepExpiredDrafts } = require('../autoSubmit');
 
 const router = express.Router();
 const upload = multer({
@@ -184,7 +185,8 @@ function buildDashboardData(examIdFilter) {
 }
 
 // Dashboard Analytics
-router.get('/api/admin/dashboard', (req, res) => {
+router.get('/api/admin/dashboard', async (req, res) => {
+  await sweepExpiredDrafts();
   const examId = String(req.query.examId || 'all');
   return res.json(buildDashboardData(examId));
 });
@@ -314,6 +316,19 @@ router.delete('/api/admin/exams/:examId', (req, res) => {
   return res.json({ ok: true });
 });
 
+function paginateArray(items, query) {
+  const total = items.length;
+  const hasPaging = query.page !== undefined || query.pageSize !== undefined;
+  if (!hasPaging) {
+    return { items, total, page: 1, pageSize: total || 20, totalPages: 1 };
+  }
+  const pageSize = Math.min(200, Math.max(1, parseInt(query.pageSize, 10) || 20));
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const page = Math.min(totalPages, Math.max(1, parseInt(query.page, 10) || 1));
+  const start = (page - 1) * pageSize;
+  return { items: items.slice(start, start + pageSize), total, page, pageSize, totalPages };
+}
+
 // List users enriched with submission stats
 router.get('/api/admin/users', (req, res) => {
   const users = listUsers({
@@ -321,13 +336,16 @@ router.get('/api/admin/users', (req, res) => {
     role: String(req.query.role || 'all')
   });
 
+  const paged = paginateArray(users, req.query);
+  const pageUserIds = new Set(paged.items.map((u) => u.id));
   const recordsByUser = new Map();
   for (const r of listAllRecords()) {
+    if (!pageUserIds.has(r.userId)) continue;
     if (!recordsByUser.has(r.userId)) recordsByUser.set(r.userId, []);
     recordsByUser.get(r.userId).push(r);
   }
 
-  const list = users.map((u) => {
+  const list = paged.items.map((u) => {
     const uRecs = recordsByUser.get(u.id) || [];
     const latest = uRecs[0] || null;
     const bestScore = uRecs.length > 0 ? Math.max(...uRecs.map((r) => r.score)) : null;
@@ -342,7 +360,13 @@ router.get('/api/admin/users', (req, res) => {
     };
   });
 
-  return res.json({ users: list });
+  return res.json({
+    users: list,
+    total: paged.total,
+    page: paged.page,
+    pageSize: paged.pageSize,
+    totalPages: paged.totalPages
+  });
 });
 
 function sendAdminError(res, err) {
@@ -415,7 +439,16 @@ router.post('/api/admin/users/batch', async (req, res) => {
       const item = items[i];
       let username = String(item?.username || '').trim();
       if (username.includes('@')) username = username.toLowerCase();
-      const password = String(item?.password || '123456');
+      let password;
+      try {
+        password = item?.encryptedPassword
+          ? extractPassword({ encryptedPassword: item.encryptedPassword, keyId: item.keyId || req.body?.keyId })
+          : String(item?.password || '123456');
+      } catch (err) {
+        if (err instanceof SecurityError && err.code === 'KEY_EXPIRED') throw err;
+        skipped.push({ index: i + 1, username, reason: err.message || '密码解密失败' });
+        continue;
+      }
       if (!isValidUsername(username)) {
         skipped.push({ index: i + 1, username, reason: '账号格式无效' });
         continue;
@@ -527,7 +560,8 @@ router.delete('/api/admin/users/:userId', (req, res) => {
 });
 
 // List filtered records
-router.get('/api/admin/records', (req, res) => {
+router.get('/api/admin/records', async (req, res) => {
+  await sweepExpiredDrafts();
   const examId = String(req.query.examId || 'all');
   const passed = String(req.query.passed || 'all');
   const q = String(req.query.q || '').trim().toLowerCase();
@@ -551,7 +585,8 @@ router.get('/api/admin/records', (req, res) => {
     );
   }
 
-  const summaries = records.map((r) => ({
+  const paged = paginateArray(records, req.query);
+  const summaries = paged.items.map((r) => ({
     recordId: r.recordId,
     userId: r.userId,
     username: r.username,
@@ -574,7 +609,13 @@ router.get('/api/admin/records', (req, res) => {
     savedFile: r.savedFile
   }));
 
-  return res.json({ records: summaries });
+  return res.json({
+    records: summaries,
+    total: paged.total,
+    page: paged.page,
+    pageSize: paged.pageSize,
+    totalPages: paged.totalPages
+  });
 });
 
 // View single record detail
@@ -598,6 +639,7 @@ router.delete('/api/admin/records/:recordId', (req, res) => {
 // Export scores & pass/fail Excel (.xlsx)
 router.get('/api/admin/export/excel', async (req, res) => {
   try {
+    await sweepExpiredDrafts();
     const examId = String(req.query.examId || 'all');
     const passed = String(req.query.passed || 'all');
     const includeUnsubmitted = req.query.includeUnsubmitted !== 'false';

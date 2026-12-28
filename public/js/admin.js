@@ -1,5 +1,5 @@
 (function () {
-  const { escapeHtml, showToast, apiFetch, formatDateTime, formatDuration, typeLabel, formatAnswerText, encryptPassword, authPost } = window.ExamUI;
+  const { escapeHtml, showToast, apiFetch, formatDateTime, formatDuration, typeLabel, formatAnswerText, encryptPassword, authPost, enhancePasswordInputs } = window.ExamUI;
 
   const TAB_TITLES = {
     dashboard: '数据看板',
@@ -13,6 +13,10 @@
     activeTab: 'dashboard',
     exams: [],
     selectedFile: null,
+    usersPage: 1,
+    usersPageSize: 20,
+    recordsPage: 1,
+    recordsPageSize: 20,
     charts: {
       participation: null,
       distribution: null,
@@ -36,6 +40,7 @@
     document.getElementById('admin-modal-title').textContent = title;
     document.getElementById('admin-modal-body').innerHTML = bodyHtml;
     document.getElementById('admin-modal-footer').innerHTML = footerHtml || '';
+    enhancePasswordInputs(document.getElementById('admin-modal-body'));
     document.getElementById('admin-modal').classList.remove('hidden');
   }
 
@@ -104,6 +109,7 @@
     ['dashboard', 'exams', 'users', 'records'].forEach((t) => {
       document.getElementById(`tab-${t}`).classList.toggle('hidden', t !== tab);
     });
+    document.getElementById('btn-topbar-export').classList.toggle('hidden', tab !== 'dashboard' && tab !== 'records');
 
     if (tab === 'dashboard') {
       loadDashboard();
@@ -552,13 +558,86 @@
     }
   }
 
+  function renderPagination(containerId, { page, pageSize, total, totalPages }, onChange) {
+    const el = document.getElementById(containerId);
+    if (!el) return;
+    if (total === 0) {
+      el.classList.add('hidden');
+      el.innerHTML = '';
+      return;
+    }
+    el.classList.remove('hidden');
+
+    const pages = [];
+    if (totalPages <= 7) {
+      for (let i = 1; i <= totalPages; i++) pages.push(i);
+    } else {
+      pages.push(1);
+      if (page > 3) pages.push('...');
+      const start = Math.max(2, page - 1);
+      const end = Math.min(totalPages - 1, page + 1);
+      for (let i = start; i <= end; i++) pages.push(i);
+      if (page < totalPages - 2) pages.push('...');
+      pages.push(totalPages);
+    }
+
+    const sizes = [10, 20, 50, 100];
+    el.innerHTML = `
+      <div class="pagination-info tabular">
+        <span>共 <strong>${total}</strong> 条 · 第 <strong>${page}</strong> / ${totalPages} 页</span>
+        <select class="pagination-size" data-page-size-select>
+          ${sizes.map((s) => `<option value="${s}" ${s === pageSize ? 'selected' : ''}>${s} 条/页</option>`).join('')}
+        </select>
+      </div>
+      <div class="pagination-controls tabular">
+        <button type="button" class="page-btn" data-goto-page="1" ${page <= 1 ? 'disabled' : ''}>首页</button>
+        <button type="button" class="page-btn" data-goto-page="${page - 1}" ${page <= 1 ? 'disabled' : ''}>上一页</button>
+        ${pages.map((p) => p === '...'
+          ? '<span class="page-ellipsis">…</span>'
+          : `<button type="button" class="page-btn ${p === page ? 'active' : ''}" data-goto-page="${p}">${p}</button>`
+        ).join('')}
+        <button type="button" class="page-btn" data-goto-page="${page + 1}" ${page >= totalPages ? 'disabled' : ''}>下一页</button>
+        <button type="button" class="page-btn" data-goto-page="${totalPages}" ${page >= totalPages ? 'disabled' : ''}>末页</button>
+      </div>
+    `;
+
+    el.querySelectorAll('[data-goto-page]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextPage = Number(btn.dataset.gotoPage);
+        if (nextPage >= 1 && nextPage <= totalPages && nextPage !== page) {
+          onChange(nextPage, pageSize);
+        }
+      });
+    });
+    const sizeSelect = el.querySelector('[data-page-size-select]');
+    if (sizeSelect) {
+      sizeSelect.addEventListener('change', () => {
+        onChange(1, Number(sizeSelect.value) || 20);
+      });
+    }
+  }
+
   // Users Management
   async function loadUsers() {
     const q = document.getElementById('user-search-input').value.trim();
     const role = document.getElementById('user-role-filter').value;
     try {
-      const data = await apiFetch(`/api/admin/users?q=${encodeURIComponent(q)}&role=${encodeURIComponent(role)}`);
+      const data = await apiFetch(
+        `/api/admin/users?q=${encodeURIComponent(q)}&role=${encodeURIComponent(role)}&page=${state.usersPage}&pageSize=${state.usersPageSize}`
+      );
+      state.usersPage = data.page || 1;
+      state.usersPageSize = data.pageSize || state.usersPageSize;
       renderUsers(data.users || []);
+      renderPagination('users-pagination', {
+        page: state.usersPage,
+        pageSize: state.usersPageSize,
+        total: data.total || 0,
+        totalPages: data.totalPages || 1
+      }, (nextPage, nextSize) => {
+        state.usersPage = nextPage;
+        state.usersPageSize = nextSize;
+        loadUsers();
+      });
     } catch (err) {
       showToast(err.message, 'error');
     }
@@ -672,9 +751,18 @@
     document.getElementById('btn-batch-user-confirm').addEventListener('click', async () => {
       try {
         const parsed = JSON.parse(document.getElementById('batch-users-json').value);
-        const res = await apiFetch('/api/admin/users/batch', {
-          method: 'POST',
-          body: { users: parsed }
+        if (!Array.isArray(parsed) || parsed.length === 0) {
+          throw new Error('请提供非空的用户 JSON 数组');
+        }
+        const res = await authPost('/api/admin/users/batch', async () => {
+          const encryptedUsers = await Promise.all(
+            parsed.map(async (item) => {
+              const { password, ...rest } = item || {};
+              const enc = await encryptPassword(password !== undefined ? String(password) : '123456');
+              return { ...rest, encryptedPassword: enc.encryptedPassword, keyId: enc.keyId };
+            })
+          );
+          return { users: encryptedUsers };
         });
         closeModal();
         showToast(`成功导入 ${res.createdCount} 人，跳过 ${res.skippedCount} 人`, 'success');
@@ -763,8 +851,22 @@
     const passed = document.getElementById('rec-passed-filter').value || 'all';
     const q = document.getElementById('rec-search-input').value.trim();
     try {
-      const data = await apiFetch(`/api/admin/records?examId=${encodeURIComponent(examId)}&passed=${encodeURIComponent(passed)}&q=${encodeURIComponent(q)}`);
+      const data = await apiFetch(
+        `/api/admin/records?examId=${encodeURIComponent(examId)}&passed=${encodeURIComponent(passed)}&q=${encodeURIComponent(q)}&page=${state.recordsPage}&pageSize=${state.recordsPageSize}`
+      );
+      state.recordsPage = data.page || 1;
+      state.recordsPageSize = data.pageSize || state.recordsPageSize;
       renderRecords(data.records || []);
+      renderPagination('records-pagination', {
+        page: state.recordsPage,
+        pageSize: state.recordsPageSize,
+        total: data.total || 0,
+        totalPages: data.totalPages || 1
+      }, (nextPage, nextSize) => {
+        state.recordsPage = nextPage;
+        state.recordsPageSize = nextSize;
+        loadRecords();
+      });
     } catch (err) {
       showToast(err.message, 'error');
     }
@@ -840,21 +942,14 @@
   }
 
   function triggerExcelExport() {
-    const examId = (state.activeTab === 'records'
-      ? document.getElementById('rec-exam-filter').value
-      : document.getElementById('dash-exam-filter').value) || 'all';
-    const passed = state.activeTab === 'records'
-      ? document.getElementById('rec-passed-filter').value
-      : 'all';
-    const includeUnsubmitted = document.getElementById('rec-include-unsubmitted').checked;
-    const url = `/api/admin/export/excel?examId=${encodeURIComponent(examId)}&passed=${encodeURIComponent(passed)}&includeUnsubmitted=${includeUnsubmitted}`;
+    const url = '/api/admin/export/excel?examId=all&passed=all&includeUnsubmitted=true';
     const a = document.createElement('a');
     a.href = url;
     a.download = '';
     document.body.appendChild(a);
     a.click();
     a.remove();
-    showToast('正在生成并下载 Excel 报表...', 'success');
+    showToast('正在导出全部答题数据 Excel...', 'success');
   }
 
   // Event Wiring
@@ -879,7 +974,6 @@
   document.getElementById('dash-exam-filter').addEventListener('change', loadDashboard);
   document.getElementById('btn-dash-refresh').addEventListener('click', loadDashboard);
   document.getElementById('btn-topbar-export').addEventListener('click', triggerExcelExport);
-  document.getElementById('btn-export-excel').addEventListener('click', triggerExcelExport);
 
   // Upload tabs & dropzone
   document.getElementById('upload-mode-file').addEventListener('click', () => {
@@ -963,9 +1057,21 @@
     if (del) return deleteExam(del.dataset.deleteExam);
   });
 
+  let userSearchTimer = null;
+  let recSearchTimer = null;
+
   // Users events
-  document.getElementById('user-search-input').addEventListener('input', loadUsers);
-  document.getElementById('user-role-filter').addEventListener('change', loadUsers);
+  document.getElementById('user-search-input').addEventListener('input', () => {
+    clearTimeout(userSearchTimer);
+    userSearchTimer = setTimeout(() => {
+      state.usersPage = 1;
+      loadUsers();
+    }, 200);
+  });
+  document.getElementById('user-role-filter').addEventListener('change', () => {
+    state.usersPage = 1;
+    loadUsers();
+  });
   document.getElementById('btn-open-add-user').addEventListener('click', openAddUserModal);
   document.getElementById('btn-open-batch-user').addEventListener('click', openBatchUserModal);
   document.getElementById('admin-users-tbody').addEventListener('click', async (e) => {
@@ -1001,9 +1107,21 @@
   });
 
   // Records events
-  document.getElementById('rec-exam-filter').addEventListener('change', loadRecords);
-  document.getElementById('rec-passed-filter').addEventListener('change', loadRecords);
-  document.getElementById('rec-search-input').addEventListener('input', loadRecords);
+  document.getElementById('rec-exam-filter').addEventListener('change', () => {
+    state.recordsPage = 1;
+    loadRecords();
+  });
+  document.getElementById('rec-passed-filter').addEventListener('change', () => {
+    state.recordsPage = 1;
+    loadRecords();
+  });
+  document.getElementById('rec-search-input').addEventListener('input', () => {
+    clearTimeout(recSearchTimer);
+    recSearchTimer = setTimeout(() => {
+      state.recordsPage = 1;
+      loadRecords();
+    }, 200);
+  });
   document.getElementById('admin-records-tbody').addEventListener('click', async (e) => {
     const v = e.target.closest('[data-view-admin-rec]');
     if (v) return openRecordDetailModal(v.dataset.viewAdminRec);

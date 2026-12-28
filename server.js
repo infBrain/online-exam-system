@@ -8,6 +8,7 @@ const express = require('express');
 const { PORT } = require('./src/config');
 const { ensureDataDirs, closeDatabase } = require('./src/storage');
 const { ensureSeedData } = require('./src/seed');
+const { startAutoSubmitScheduler } = require('./src/autoSubmit');
 const { securityHeadersMiddleware, csrfOriginCheckMiddleware } = require('./src/security');
 const authRoutes = require('./src/routes/authRoutes');
 const examRoutes = require('./src/routes/examRoutes');
@@ -76,6 +77,7 @@ function createApp() {
 
 if (require.main === module) {
   const app = createApp();
+  const stopAutoSubmit = startAutoSubmitScheduler();
   const server = app.listen(PORT, () => {
     console.log(`在线答题系统已启动:`);
     console.log(`  考生前台: http://localhost:${PORT}`);
@@ -83,6 +85,7 @@ if (require.main === module) {
   });
 
   const shutdown = () => {
+    stopAutoSubmit();
     server.close(() => {
       closeDatabase();
       process.exit(0);

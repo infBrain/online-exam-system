@@ -1,8 +1,16 @@
 (function () {
   const { escapeHtml, showToast, apiFetch, formatDateTime, formatDuration, typeLabel, formatAnswerText, encryptPassword, authPost } = window.ExamUI;
 
-  const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-  const PASSWORD_REGEX = /^(?=.*[A-Za-z])(?=.*\d).{8,128}$/;
+  const EMAIL_REGEX = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*\.[a-zA-Z]{2,63}$/;
+  const MIN_PASSWORD_LENGTH = 6;
+
+  function isValidEmail(value) {
+    if (typeof value !== 'string') return false;
+    const email = value.trim();
+    if (!email || email.length > 254 || !EMAIL_REGEX.test(email)) return false;
+    const local = email.slice(0, email.indexOf('@'));
+    return !local.startsWith('.') && !local.endsWith('.') && !local.includes('..');
+  }
 
   const state = {
     user: null,
@@ -120,7 +128,7 @@
     const password = document.getElementById('reg-password').value;
     const confirmPassword = document.getElementById('reg-password-confirm').value;
 
-    if (!EMAIL_REGEX.test(username)) {
+    if (!isValidEmail(username)) {
       return showAuthError('请输入有效的邮箱地址作为账号');
     }
     if (username.toLowerCase() !== confirmUsername.toLowerCase()) {
@@ -129,8 +137,11 @@
     if (!department) {
       return showAuthError('请选择所属部门');
     }
-    if (!PASSWORD_REGEX.test(password)) {
-      return showAuthError('密码须为 8-128 位，且同时包含字母和数字');
+    if (password.length < MIN_PASSWORD_LENGTH) {
+      return showAuthError(`密码长度至少为 ${MIN_PASSWORD_LENGTH} 位`);
+    }
+    if (password.length > 128) {
+      return showAuthError('密码长度不能超过 128 位');
     }
     if (password !== confirmPassword) {
       return showAuthError('两次输入的密码不一致，请检查');
@@ -262,7 +273,7 @@
           <div class="exam-card-foot">
             <span class="exam-last-score tabular">${escapeHtml(lastText)}</span>
             <div style="display:flex;gap:8px;">
-              ${exam.latestRecordId ? `<button type="button" class="btn btn-ghost btn-sm" data-view-record="${escapeHtml(exam.latestRecordId)}">查看解析</button>` : ''}
+              ${exam.latestRecordId && !exam.hasDraft ? `<button type="button" class="btn btn-ghost btn-sm" data-view-record="${escapeHtml(exam.latestRecordId)}">查看解析</button>` : ''}
               <button type="button" class="btn ${btnClass} btn-sm" data-start-exam="${escapeHtml(exam.id)}" data-allow-retake="${exam.allowRetake ? '1' : '0'}" data-latest="${escapeHtml(exam.latestRecordId || '')}" data-restart="${restartFlag ? '1' : '0'}">${actionLabel}</button>
             </div>
           </div>
@@ -300,7 +311,9 @@
         <td class="tabular">${escapeHtml(formatDuration(r.durationSeconds))}</td>
         <td class="tabular">${escapeHtml(formatDateTime(r.submittedAt))}</td>
         <td>
-          <button type="button" class="btn btn-secondary btn-sm" data-view-record="${escapeHtml(r.recordId)}">查看解析</button>
+          ${r.canReview === false
+            ? '<button type="button" class="btn btn-secondary btn-sm" disabled title="该试卷正在作答中，交卷后可查看解析">作答中不可查看</button>'
+            : `<button type="button" class="btn btn-secondary btn-sm" data-view-record="${escapeHtml(r.recordId)}">查看解析</button>`}
         </td>
       </tr>
     `).join('');
@@ -312,6 +325,13 @@
       const data = await apiFetch(`/api/exam/exams/${encodeURIComponent(examId)}/start`, {
         method: 'POST'
       });
+      if (data.autoSubmitted && data.record) {
+        showToast('该场考试已到时间，系统已按已答内容自动交卷', 'warning');
+        showResult(data.record);
+        return;
+      }
+      state.currentRecord = null;
+      document.getElementById('review-list').innerHTML = '';
       state.activeExam = data.exam;
       state.answers = data.draft.answers || {};
       state.flagged = new Set(data.draft.flagged || []);
@@ -380,10 +400,30 @@
     return state.activeExam.questions.filter(isQuestionAnswered).length;
   }
 
+  function flushDraftKeepalive() {
+    if (!state.activeExam || state.submitting || !state.draftTimerId) return;
+    clearTimeout(state.draftTimerId);
+    state.draftTimerId = null;
+    try {
+      fetch(`/api/exam/exams/${encodeURIComponent(state.activeExam.id)}/draft`, {
+        method: 'PUT',
+        credentials: 'same-origin',
+        keepalive: true,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          answers: state.answers,
+          flagged: [...state.flagged],
+          currentIndex: state.currentIndex
+        })
+      }).catch(() => {});
+    } catch {}
+  }
+
   function scheduleDraftSave() {
     document.getElementById('autosave-status').textContent = '保存中...';
     if (state.draftTimerId) clearTimeout(state.draftTimerId);
     state.draftTimerId = setTimeout(async () => {
+      state.draftTimerId = null;
       if (!state.activeExam || state.submitting) return;
       try {
         await apiFetch(`/api/exam/exams/${encodeURIComponent(state.activeExam.id)}/draft`, {
@@ -395,7 +435,14 @@
           }
         });
         document.getElementById('autosave-status').textContent = '已自动保存';
-      } catch {
+      } catch (err) {
+        if (err && err.status === 409 && err.data && err.data.autoSubmitted && err.data.record) {
+          stopTimer();
+          state.activeExam = null;
+          showToast('考试时间已到，系统已按已答内容自动交卷', 'warning');
+          showResult(err.data.record);
+          return;
+        }
         document.getElementById('autosave-status').textContent = '保存失败，将重试';
       }
     }, 350);
@@ -562,7 +609,7 @@
         }
       });
       state.activeExam = null;
-      showToast('交卷成功，记录已落盘为 JSON 文件', 'success');
+      showToast('交卷成功，成绩已保存', 'success');
       showResult(data.record);
     } catch (err) {
       showToast(err.message, 'error');
@@ -616,7 +663,6 @@
     document.getElementById('res-wrong').textContent = record.wrongCount;
     document.getElementById('res-unanswered').textContent = record.unansweredCount;
     document.getElementById('res-accuracy').textContent = `${record.accuracy}%`;
-    document.getElementById('res-saved-file').textContent = record.savedFile || `data/records/${record.username}/...json`;
 
     document.querySelectorAll('[data-review-filter]').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.reviewFilter === 'all');
@@ -694,6 +740,25 @@
   document.getElementById('tab-register').addEventListener('click', () => switchAuthTab('register'));
   document.getElementById('form-login').addEventListener('submit', handleLogin);
   document.getElementById('form-register').addEventListener('submit', handleRegister);
+
+  // Instant client-side email format & confirmation feedback
+  document.getElementById('reg-username').addEventListener('blur', () => {
+    const val = document.getElementById('reg-username').value.trim();
+    if (val && !isValidEmail(val)) {
+      showAuthError('请输入有效的邮箱地址作为账号');
+    } else {
+      hideAuthError();
+    }
+  });
+  document.getElementById('reg-username-confirm').addEventListener('blur', () => {
+    const email = document.getElementById('reg-username').value.trim();
+    const confirmEmail = document.getElementById('reg-username-confirm').value.trim();
+    if (confirmEmail && email.toLowerCase() !== confirmEmail.toLowerCase()) {
+      showAuthError('两次输入的邮箱账号不一致，请检查');
+    } else if (!email || isValidEmail(email)) {
+      hideAuthError();
+    }
+  });
 
   document.querySelectorAll('.demo-pill').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -828,6 +893,11 @@
         selectOption(q.options[optIdx].key);
       }
     }
+  });
+
+  window.addEventListener('pagehide', flushDraftKeepalive);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushDraftKeepalive();
   });
 
   loadRegisterDepartments();

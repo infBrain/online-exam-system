@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="在线答题系统考生端：支持分用户隔离登录、倒计时答题、题目标记、题目总览跳转、自动判分与答题记录本地落盘。">
+  <meta name="description" content="在线答题系统考生端：支持分用户隔离登录、倒计时答题、题目标记、题目总览跳转、自动判分与答题记录查询。">
   <title>在线答题系统 — 考生端</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231d4ed8'/%3E%3Ctext x='16' y='22' font-family='sans-serif' font-size='18' font-weight='700' text-anchor='middle' fill='white'%3E%E8%80%83%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="/css/tokens.css">
@@ -19,7 +19,7 @@
         <span class="brand-mark">考</span>
         <h1 class="auth-title">在线答题系统</h1>
       </div>
-      <p class="auth-subtitle">考生独立账号登录 · 答题记录仅本人可见并自动落盘</p>
+      <p class="auth-subtitle">考生独立账号登录 · 答题记录仅本人可见</p>
 
       <div class="segmented" role="tablist">
         <button type="button" id="tab-login" class="active" role="tab" aria-selected="true">考生登录</button>
@@ -61,11 +61,11 @@
         </div>
         <div class="form-group">
           <label class="form-label" for="reg-password">密码</label>
-          <input id="reg-password" class="form-input" type="password" placeholder="8-128 位，需同时包含字母和数字" autocomplete="new-password" required>
+          <input id="reg-password" class="form-input" type="password" minlength="6" maxlength="128" placeholder="至少 6 位字符" autocomplete="new-password" required>
         </div>
         <div class="form-group">
           <label class="form-label" for="reg-password-confirm">确认密码</label>
-          <input id="reg-password-confirm" class="form-input" type="password" placeholder="请再次输入密码确认" autocomplete="new-password" required>
+          <input id="reg-password-confirm" class="form-input" type="password" minlength="6" maxlength="128" placeholder="请再次输入密码确认" autocomplete="new-password" required>
         </div>
         <button type="submit" id="btn-register-submit" class="btn btn-primary btn-lg btn-block">注册并登录</button>
       </form>
@@ -280,11 +280,6 @@
             <div class="stat-mini-lbl">正确率</div>
           </div>
         </div>
-
-        <div class="persist-note">
-          <span>✓ 答题记录已按 JSON 文件落盘保存：</span>
-          <code id="res-saved-file">-</code>
-        </div>
       </section>
 
       <div class="review-toolbar">
@@ -312,7 +307,7 @@
           <button type="button" id="btn-jump-unanswered" class="btn btn-secondary btn-sm hidden">前往第一道未答题目</button>
           <button type="button" id="btn-jump-flagged" class="btn btn-warning-outline btn-sm hidden">前往第一道标记题目</button>
         </div>
-        <p class="form-hint">交卷后系统将立即判分并将本次答题记录保存为独立 JSON 文件。</p>
+        <p class="form-hint">交卷后系统将立即自动判分并保存本次成绩。</p>
       </div>
       <div class="modal-footer">
         <button type="button" id="btn-cancel-submit" class="btn btn-secondary">继续答题</button>
