@@ -430,6 +430,8 @@
   position: sticky;
   top: 86px;
   padding: 20px;
+  max-height: calc(100vh - 108px);
+  overflow-y: auto;
 }
 .navigator-header {
   display: flex;
@@ -464,10 +466,30 @@
   font-weight: 600;
 }
 .navigator-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-bottom: 16px;
+}
+.nav-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.nav-group-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.nav-group-count {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.nav-group-grid {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 8px;
-  margin-bottom: 16px;
 }
 .q-num-btn {
   position: relative;

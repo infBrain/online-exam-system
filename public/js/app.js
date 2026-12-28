@@ -498,27 +498,60 @@
   }
 
   function renderNavigator() {
-    const grid = document.getElementById('navigator-grid');
+    const container = document.getElementById('navigator-grid');
     const questions = state.activeExam.questions;
+    const typeOrder = ['single', 'multiple', 'judge'];
+    const grouped = new Map();
 
-    const items = questions.map((q, idx) => {
-      const answered = isQuestionAnswered(q);
-      const flagged = state.flagged.has(q.id);
-      if (state.navFilter === 'unanswered' && answered) return '';
-      if (state.navFilter === 'flagged' && !flagged) return '';
+    questions.forEach((q, idx) => {
+      const key = q.type || 'single';
+      if (!grouped.has(key)) grouped.set(key, []);
+      grouped.get(key).push({ q, idx });
+    });
 
-      const classes = ['q-num-btn'];
-      if (idx === state.currentIndex) classes.push('current');
-      else if (answered) classes.push('answered');
-      if (flagged) classes.push('flagged');
+    const orderedTypes = [
+      ...typeOrder.filter((t) => grouped.has(t)),
+      ...[...grouped.keys()].filter((t) => !typeOrder.includes(t))
+    ];
 
-      return `<button type="button" class="${classes.join(' ')}" data-jump-idx="${idx}" title="第 ${idx + 1} 题">${idx + 1}</button>`;
-    }).filter(Boolean);
+    const sections = [];
+    for (const type of orderedTypes) {
+      const allInGroup = grouped.get(type);
+      const answeredInGroup = allInGroup.filter(({ q }) => isQuestionAnswered(q)).length;
+      const visibleItems = allInGroup.filter(({ q }) => {
+        const answered = isQuestionAnswered(q);
+        const flagged = state.flagged.has(q.id);
+        if (state.navFilter === 'unanswered' && answered) return false;
+        if (state.navFilter === 'flagged' && !flagged) return false;
+        return true;
+      });
+      if (visibleItems.length === 0) continue;
 
-    if (items.length === 0) {
-      grid.innerHTML = `<div style="grid-column:1/-1;text-align:center;color:var(--text-muted);font-size:12.5px;padding:14px 0;">当前筛选下无题目</div>`;
+      const btnsHtml = visibleItems.map(({ q, idx }) => {
+        const answered = isQuestionAnswered(q);
+        const flagged = state.flagged.has(q.id);
+        const classes = ['q-num-btn'];
+        if (idx === state.currentIndex) classes.push('current');
+        else if (answered) classes.push('answered');
+        if (flagged) classes.push('flagged');
+        return `<button type="button" class="${classes.join(' ')}" data-jump-idx="${idx}" title="第 ${idx + 1} 题 · ${typeLabel(q.type)}">${idx + 1}</button>`;
+      }).join('');
+
+      sections.push(`
+        <div class="nav-group">
+          <div class="nav-group-header">
+            <span class="nav-group-title">${escapeHtml(typeLabel(type))}</span>
+            <span class="nav-group-count tabular">${answeredInGroup} / ${allInGroup.length}</span>
+          </div>
+          <div class="nav-group-grid">${btnsHtml}</div>
+        </div>
+      `);
+    }
+
+    if (sections.length === 0) {
+      container.innerHTML = `<div style="text-align:center;color:var(--text-muted);font-size:12.5px;padding:14px 0;">当前筛选下无题目</div>`;
     } else {
-      grid.innerHTML = items.join('');
+      container.innerHTML = sections.join('');
     }
   }
 
