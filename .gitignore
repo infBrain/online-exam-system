@@ -8,17 +8,5 @@ node_modules/
 Thumbs.db
 *.log
 
-# Per-user exam answer records & runtime state (persisted locally on disk, never push to GitHub)
-data/records/*.json
-data/records/**/*.json
-data/records/**/*.tmp
-data/drafts/
-data/sessions.json
-data/users.json
-data/exams.json
-!data/records/.gitkeep
-
-# SQLite database files
-data/*.db
-data/*.db-wal
-data/*.db-shm
+# Runtime SQLite database & local data (never push to GitHub)
+data/
