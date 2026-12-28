@@ -418,7 +418,7 @@
       });
       state.selectedFile = null;
       document.getElementById('json-file-input').value = '';
-      document.getElementById('json-file-name').textContent = '最大支持 5MB，自动校验题目、选项、分值与分数线';
+      document.getElementById('json-file-name').textContent = '最大支持 200MB，自动校验题目、选项、分值与分数线';
       showToast(`试卷《${data.exam.title}》导入成功（${data.exam.questions.length} 题）`, 'success');
       await loadAdminExams();
     } catch (err) {
@@ -505,7 +505,7 @@
 
         <h4>三、上传限制与注意事项</h4>
         <ul>
-          <li>单次上传文件最大 <strong>5 MB</strong>，需使用 <strong>UTF-8</strong> 编码（兼容 UTF-8 BOM）。</li>
+          <li>单次上传文件最大 <strong>200 MB</strong>，需使用 <strong>UTF-8</strong> 编码（兼容 UTF-8 BOM）。</li>
           <li>需符合标准 JSON 语法：键名必须双引号包裹，不支持注释及末尾多余逗号。</li>
           <li>选项中 <code>key</code> 兼容别名 <code>label</code>，<code>text</code> 兼容 <code>value</code> / <code>content</code>；同题内选项编号不可重复。</li>
         </ul>

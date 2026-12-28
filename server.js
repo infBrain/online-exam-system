@@ -22,7 +22,14 @@ function createApp() {
   app.disable('x-powered-by');
   app.use(securityHeadersMiddleware);
   app.use(csrfOriginCheckMiddleware);
-  app.use(express.json({ limit: '5mb' }));
+  const defaultJsonParser = express.json({ limit: '5mb' });
+  const examUploadJsonParser = express.json({ limit: '200mb' });
+  app.use((req, res, next) => {
+    if (req.path === '/api/admin/exams/upload') {
+      return examUploadJsonParser(req, res, next);
+    }
+    return defaultJsonParser(req, res, next);
+  });
   app.use(express.urlencoded({ extended: false }));
 
   // Serve ECharts locally for 100% offline reliability
@@ -65,8 +72,11 @@ function createApp() {
     if (err && err.type === 'entity.parse.failed') {
       return res.status(400).json({ error: '请求体 JSON 格式错误' });
     }
+    if (err && err.type === 'entity.too.large') {
+      return res.status(413).json({ error: '请求体大小超出限制' });
+    }
     if (err && err.code === 'LIMIT_FILE_SIZE') {
-      return res.status(400).json({ error: '上传文件大小不能超过 5MB' });
+      return res.status(400).json({ error: '上传文件大小不能超过 200MB' });
     }
     console.error('[server error]', err);
     return res.status(500).json({ error: '服务器内部错误' });
