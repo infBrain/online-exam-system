@@ -113,7 +113,8 @@ npm start
 
 ## 试卷 JSON 上传格式说明
 
-仓库内提供可直接导入测试的示例模板：[`sample/sample-exam.json`](sample/sample-exam.json)。
+- 示例模板文件：[`sample/sample-exam.json`](sample/sample-exam.json)
+- **完整字段说明与校验规则文档**：[`sample/EXAM_JSON_SCHEMA.md`](sample/EXAM_JSON_SCHEMA.md)（包含顶层字段、题目字段、选项写法、各题型答案格式及常见报错排查）
 
 ```json
 {
