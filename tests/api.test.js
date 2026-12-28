@@ -153,24 +153,17 @@ test('Full end-to-end exam flow, isolation, JSON disk persistence, admin upload,
   assert.equal(aliceRecord.passed, true);
   assert.equal(aliceRecord.flaggedCount, 1);
 
-  // Verify JSON file actually written to disk in temp data/records
-  const absRecordPath = path.resolve(tmpDir, '..', aliceRecord.savedFile);
-  // Compute under tmpDir/records directly
-  const recordFiles = [];
-  function walk(dir) {
-    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
-      const p = path.join(dir, ent.name);
-      if (ent.isDirectory()) walk(p);
-      else if (ent.name.endsWith('.json')) recordFiles.push(p);
-    }
-  }
-  walk(path.join(tmpDir, 'records'));
-  assert.equal(recordFiles.length, 1);
-  const persisted = JSON.parse(fs.readFileSync(recordFiles[0], 'utf8'));
-  assert.equal(persisted.recordId, aliceRecord.recordId);
-  assert.equal(persisted.score, 100);
-  assert.equal(persisted.username, 'alice');
-  assert.ok(absRecordPath.endsWith('.json'));
+  // Verify record is persisted in normalized SQLite schema and no redundant JSON files are written
+  const Database = require('better-sqlite3');
+  const dbCheck = new Database(path.join(tmpDir, 'exam.db'), { readonly: true });
+  const dbRow = dbCheck.prepare('SELECT record_id, username, score, details_json, answers_json, flagged_json FROM records WHERE record_id = ?').get(aliceRecord.recordId);
+  dbCheck.close();
+  assert.ok(dbRow);
+  assert.equal(dbRow.score, 100);
+  assert.equal(dbRow.username, 'alice');
+  assert.equal(JSON.parse(dbRow.details_json).length, 6);
+  assert.deepEqual(JSON.parse(dbRow.flagged_json), ['sec-q3']);
+  assert.equal(fs.existsSync(path.join(tmpDir, 'records')), false, 'No redundant records/*.json directory should be created');
 
   // 7. Bob logs in, submits failing score (FAIL), and cannot access Alice's record
   const bobLogin = await reqJson('/api/auth/login', {
@@ -282,7 +275,16 @@ test('Full end-to-end exam flow, isolation, JSON disk persistence, admin upload,
   });
   assert.equal(delUser.status, 200);
 
-  // 11. Excel export verification via ExcelJS
+  // 11. Excel export verification via ExcelJS (only personal best score per exam is exported)
+  // Have Alice submit a second lower score (15) to verify Excel still exports ONLY Alice's highest score (100)
+  const aliceSecondSubmit = await reqJson(`/api/exam/exams/${secExamId}/submit`, {
+    method: 'POST',
+    cookie: aliceCookie,
+    body: { answers: { 'sec-q1': 'C' }, flagged: [] }
+  });
+  assert.equal(aliceSecondSubmit.status, 201);
+  assert.equal(aliceSecondSubmit.data.record.score, 15);
+
   const excelResp = await fetch(`${baseUrl}/api/admin/export/excel?examId=${secExamId}&includeUnsubmitted=true`, {
     headers: { Cookie: adminCookie }
   });
@@ -296,13 +298,20 @@ test('Full end-to-end exam flow, isolation, JSON disk persistence, admin upload,
   const s2 = wb.getWorksheet('统计汇总');
   assert.ok(s1, 'Workbook must contain 成绩与通过情况 sheet');
   assert.ok(s2, 'Workbook must contain 统计汇总 sheet');
-  // Header + Alice (passed) + Bob (failed) + Charlie (unsubmitted) = 4 rows
+  // Header + Alice (best=100, 1 row despite 2 attempts) + Bob (failed=15) + Charlie (unsubmitted) = 4 rows
   assert.equal(s1.rowCount, 4);
 
   const labels = [];
+  let aliceRow = null;
   s1.eachRow((row, rowNumber) => {
-    if (rowNumber > 1) labels.push(row.getCell(10).value);
+    if (rowNumber > 1) {
+      labels.push(row.getCell(10).value);
+      if (row.getCell(2).value === 'alice') {
+        aliceRow = { score: row.getCell(7).value, attempts: row.getCell(16).value };
+      }
+    }
   });
+  assert.deepEqual(aliceRow, { score: 100, attempts: 2 });
   assert.ok(labels.includes('通过'));
   assert.ok(labels.includes('未通过'));
   assert.ok(labels.includes('未作答'));
@@ -625,16 +634,13 @@ test('Concurrency: 200 candidates login, start, save draft and submit simultaneo
   assert.equal(clampedRecs.status, 200);
   assert.equal(clampedRecs.data.page, clampedRecs.data.totalPages);
 
-  // JSON archive copies were written for every submission
-  const files = [];
-  (function walk(dir) {
-    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
-      const p = path.join(dir, ent.name);
-      if (ent.isDirectory()) walk(p);
-      else if (ent.name.endsWith('.json')) files.push(p);
-    }
-  })(path.join(tmpDir, 'records'));
-  assert.ok(files.length >= N);
+  // Verify all 200 submissions are stored purely in SQLite with no redundant JSON files on disk
+  const Database = require('better-sqlite3');
+  const checkDb = new Database(path.join(tmpDir, 'exam.db'), { readonly: true });
+  const totalInDb = checkDb.prepare('SELECT COUNT(*) AS c FROM records WHERE exam_id = ?').get(examId).c;
+  checkDb.close();
+  assert.ok(totalInDb >= N);
+  assert.equal(fs.existsSync(path.join(tmpDir, 'records')), false);
 });
 
 test('Server-side auto-submit: expired drafts are graded even when browser is closed, without duplicates', async () => {

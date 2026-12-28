@@ -6,7 +6,7 @@ const {
   listUserRecords,
   saveDraft,
   claimExpiredDrafts,
-  saveRecordToDisk
+  saveRecord
 } = require('./storage');
 const { gradeSubmission } = require('./grader');
 
@@ -50,8 +50,7 @@ async function buildAndSaveSubmission({ user, exam, draft, answers, flagged, sub
     flagged: normalizedFlagged
   };
 
-  const { record: persisted } = await saveRecordToDisk(recordPayload);
-  return persisted;
+  return saveRecord(recordPayload);
 }
 
 async function finalizeExpiredDraft(draft) {

@@ -548,7 +548,7 @@
   async function deleteExam(examId) {
     const exam = state.exams.find((e) => e.id === examId);
     if (!exam) return;
-    if (!window.confirm(`确认删除试卷《${exam.title}》吗？已有历史答题记录 JSON 仍会保留。`)) return;
+    if (!window.confirm(`确认删除试卷《${exam.title}》吗？已有历史答题记录仍会保留。`)) return;
     try {
       await apiFetch(`/api/admin/exams/${encodeURIComponent(examId)}`, { method: 'DELETE' });
       showToast('试卷已删除', 'success');
@@ -907,10 +907,6 @@
       const data = await apiFetch(`/api/admin/records/${encodeURIComponent(recordId)}`);
       const r = data.record;
       const bodyHtml = `
-        <div class="persist-note" style="margin-bottom:14px;">
-          <span>磁盘 JSON 文件路径：</span>
-          <code>${escapeHtml(r.savedFile || '-')}</code>
-        </div>
         <div style="display:flex;flex-wrap:wrap;gap:12px;margin-bottom:16px;font-size:13.5px;">
           <span>考生：<strong>${escapeHtml(r.displayName)} (${escapeHtml(r.username)})</strong></span>
           <span>得分：<strong style="color:${r.passed ? 'var(--success)' : 'var(--danger)'}">${r.score} / ${r.totalScore}</strong></span>
@@ -949,7 +945,7 @@
     document.body.appendChild(a);
     a.click();
     a.remove();
-    showToast('正在导出全部答题数据 Excel...', 'success');
+    showToast('正在导出个人最高成绩 Excel...', 'success');
   }
 
   // Event Wiring
@@ -1128,7 +1124,7 @@
 
     const d = e.target.closest('[data-del-admin-rec]');
     if (d) {
-      if (!window.confirm('确认删除该条答题记录及其磁盘 JSON 文件吗？')) return;
+      if (!window.confirm('确认删除该条答题记录吗？')) return;
       try {
         await apiFetch(`/api/admin/records/${encodeURIComponent(d.dataset.delAdminRec)}`, { method: 'DELETE' });
         showToast('记录已删除', 'success');

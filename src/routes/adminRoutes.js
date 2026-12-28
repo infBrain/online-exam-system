@@ -19,7 +19,7 @@ const {
   updateUser,
   deleteUser,
   countActiveAdminsExcluding,
-  loadExams,
+  loadExamSummaries,
   findExamById,
   createExam,
   updateExam,
@@ -42,7 +42,7 @@ router.use('/api/admin', requireAdmin);
 
 function buildDashboardData(examIdFilter) {
   const users = loadUsers();
-  const exams = loadExams();
+  const exams = loadExamSummaries();
   const allRecords = listAllRecords();
 
   const candidateUsers = users.filter((u) => u.role === 'user');
@@ -203,7 +203,7 @@ router.get('/api/admin/exams/template', (req, res) => {
 
 // List all exams
 router.get('/api/admin/exams', (req, res) => {
-  const exams = loadExams();
+  const exams = loadExamSummaries();
   const records = listAllRecords();
   const data = exams.map((exam) => {
     const recs = records.filter((r) => r.examId === exam.id);
@@ -217,7 +217,7 @@ router.get('/api/admin/exams', (req, res) => {
       passingScore: exam.passingScore,
       allowRetake: exam.allowRetake,
       enabled: exam.enabled,
-      questionCount: exam.questions.length,
+      questionCount: exam.questionCount,
       submissionCount: recs.length,
       participantCount: participants,
       createdAt: exam.createdAt,
@@ -605,8 +605,7 @@ router.get('/api/admin/records', async (req, res) => {
     accuracy: r.accuracy,
     durationSeconds: r.durationSeconds,
     submitReason: r.submitReason,
-    submittedAt: r.submittedAt,
-    savedFile: r.savedFile
+    submittedAt: r.submittedAt
   }));
 
   return res.json({
@@ -646,7 +645,7 @@ router.get('/api/admin/export/excel', async (req, res) => {
 
     const records = listAllRecords();
     const users = loadUsers();
-    const exams = loadExams();
+    const exams = loadExamSummaries();
 
     const buffer = await generateScoreExcel({
       records,

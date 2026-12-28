@@ -1,7 +1,7 @@
 const express = require('express');
 const { requireCandidate } = require('../auth');
 const {
-  loadExams,
+  loadExamSummaries,
   findExamById,
   loadDraft,
   saveDraft,
@@ -27,7 +27,7 @@ router.use('/api/exam', requireCandidate);
 router.get('/api/exam/exams', async (req, res) => {
   await sweepExpiredDrafts({ graceMs: 0, userId: req.user.id });
 
-  const exams = loadExams({ enabledOnly: true });
+  const exams = loadExamSummaries({ enabledOnly: true });
   const myRecords = listUserRecords(req.user.id);
   const draftExamIds = new Set(listUserDraftExamIds(req.user.id));
 
@@ -48,7 +48,7 @@ router.get('/api/exam/exams', async (req, res) => {
       totalScore: exam.totalScore,
       passingScore: exam.passingScore,
       allowRetake: exam.allowRetake,
-      questionCount: exam.questions.length,
+      questionCount: exam.questionCount,
       hasDraft,
       attemptCount: attempts.length,
       latestRecordId: latest ? latest.recordId : null,
@@ -261,7 +261,6 @@ router.get('/api/exam/records', async (req, res) => {
     durationSeconds: r.durationSeconds,
     submitReason: r.submitReason,
     submittedAt: r.submittedAt,
-    savedFile: r.savedFile,
     canReview: !activeDraftExamIds.has(r.examId)
   }));
   return res.json({ records });

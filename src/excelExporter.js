@@ -8,6 +8,39 @@ function formatDateTime(iso) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
+function pickBestRecordsByUserExam(records) {
+  const bestMap = new Map();
+  const attemptCounts = new Map();
+
+  for (const r of records) {
+    const key = `${r.userId}::${r.examId}`;
+    attemptCounts.set(key, (attemptCounts.get(key) || 0) + 1);
+    const prev = bestMap.get(key);
+    if (!prev) {
+      bestMap.set(key, r);
+      continue;
+    }
+    const rScore = Number(r.score) || 0;
+    const pScore = Number(prev.score) || 0;
+    const rTime = new Date(r.submittedAt || 0).getTime();
+    const pTime = new Date(prev.submittedAt || 0).getTime();
+    if (rScore > pScore || (rScore === pScore && rTime > pTime)) {
+      bestMap.set(key, r);
+    }
+  }
+
+  return [...bestMap.entries()]
+    .map(([key, rec]) => ({
+      ...rec,
+      attemptCount: attemptCounts.get(key) || 1
+    }))
+    .sort((a, b) => {
+      const scoreDiff = (Number(b.score) || 0) - (Number(a.score) || 0);
+      if (scoreDiff !== 0) return scoreDiff;
+      return new Date(b.submittedAt || 0).getTime() - new Date(a.submittedAt || 0).getTime();
+    });
+}
+
 async function generateScoreExcel({ records, users, exams, filter = {} }) {
   const workbook = new ExcelJS.Workbook();
   workbook.creator = '在线答题管理系统';
@@ -21,10 +54,14 @@ async function generateScoreExcel({ records, users, exams, filter = {} }) {
   const candidateUsers = users.filter((u) => u.role === 'user');
   const userMap = new Map(users.map((u) => [u.id, u]));
 
-  let filteredRecords = [...records];
-  if (examIdFilter) {
-    filteredRecords = filteredRecords.filter((r) => r.examId === examIdFilter);
-  }
+  const scopeAllRecords = examIdFilter
+    ? records.filter((r) => r.examId === examIdFilter)
+    : [...records];
+
+  // Keep only each candidate's highest-score attempt per exam
+  const bestRecordsInScope = pickBestRecordsByUserExam(scopeAllRecords);
+
+  let filteredRecords = bestRecordsInScope;
   if (passedFilter === 'passed') {
     filteredRecords = filteredRecords.filter((r) => r.passed === true);
   } else if (passedFilter === 'failed') {
@@ -37,20 +74,21 @@ async function generateScoreExcel({ records, users, exams, filter = {} }) {
 
   sheet1.columns = [
     { header: '记录编号', key: 'recordId', width: 18 },
-    { header: '考生账号', key: 'username', width: 15 },
+    { header: '考生账号', key: 'username', width: 22 },
     { header: '考生姓名', key: 'displayName', width: 14 },
-    { header: '部门/班级', key: 'department', width: 16 },
+    { header: '部门/班级', key: 'department', width: 22 },
     { header: '试卷名称', key: 'examTitle', width: 28 },
     { header: '状态', key: 'statusLabel', width: 12 },
-    { header: '得分', key: 'score', width: 10 },
+    { header: '最高得分', key: 'score', width: 11 },
     { header: '总分', key: 'totalScore', width: 10 },
     { header: '分数线', key: 'passingScore', width: 10 },
     { header: '是否通过', key: 'passLabel', width: 12 },
     { header: '答对/总题数', key: 'ratio', width: 14 },
     { header: '正确率', key: 'accuracy', width: 11 },
     { header: '用时(秒)', key: 'durationSeconds', width: 11 },
-    { header: '交卷方式', key: 'submitReason', width: 12 },
-    { header: '提交时间', key: 'submittedAt', width: 21 }
+    { header: '交卷方式', key: 'submitReason', width: 14 },
+    { header: '提交时间', key: 'submittedAt', width: 21 },
+    { header: '作答次数', key: 'attemptCount', width: 11 }
   ];
 
   const headerRow = sheet1.getRow(1);
@@ -93,15 +131,13 @@ async function generateScoreExcel({ records, users, exams, filter = {} }) {
       durationSeconds: r.durationSeconds ?? 0,
       submitReason: r.submitReason === 'timeout' ? '超时自动交卷' : '手动交卷',
       submittedAt: formatDateTime(r.submittedAt),
+      attemptCount: r.attemptCount || 1,
       _passedState: r.passed ? 'passed' : 'failed'
     });
   }
 
   if (includeUnsubmitted && passedFilter === 'all') {
-    const scopeRecords = examIdFilter
-      ? records.filter((r) => r.examId === examIdFilter)
-      : records;
-    const scopeParticipantIds = new Set(scopeRecords.map((r) => r.userId));
+    const scopeParticipantIds = new Set(scopeAllRecords.map((r) => r.userId));
     for (const u of candidateUsers) {
       if (!scopeParticipantIds.has(u.id)) {
         rowsToAdd.push({
@@ -120,6 +156,7 @@ async function generateScoreExcel({ records, users, exams, filter = {} }) {
           durationSeconds: '-',
           submitReason: '-',
           submittedAt: '-',
+          attemptCount: 0,
           _passedState: 'none'
         });
       }
@@ -165,13 +202,10 @@ async function generateScoreExcel({ records, users, exams, filter = {} }) {
 
   sheet1.autoFilter = {
     from: 'A1',
-    to: `O${Math.max(1, rowsToAdd.length + 1)}`
+    to: `P${Math.max(1, rowsToAdd.length + 1)}`
   };
 
   // Sheet 2: Summary KPIs
-  const scopeAllRecords = examIdFilter
-    ? records.filter((r) => r.examId === examIdFilter)
-    : records;
   const candidateIdSet = new Set(candidateUsers.map((u) => u.id));
   const candidateScopeRecords = scopeAllRecords.filter((r) => candidateIdSet.has(r.userId));
   const totalUsers = candidateUsers.length;
@@ -196,7 +230,7 @@ async function generateScoreExcel({ records, users, exams, filter = {} }) {
     ? `${((passedUsers / participatedCount) * 100).toFixed(1)}%`
     : '0.0%';
 
-  const scores = scopeAllRecords.map((r) => Number(r.score) || 0);
+  const scores = bestRecordsInScope.map((r) => Number(r.score) || 0);
   const avgScore = scores.length > 0
     ? (scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(1)
     : '-';
@@ -232,7 +266,8 @@ async function generateScoreExcel({ records, users, exams, filter = {} }) {
     { metric: '通过人数（按考生最高分）', value: passedUsers },
     { metric: '未通过人数（按考生最高分）', value: failedUsers },
     { metric: '考生通过率', value: passRate },
-    { metric: '平均分（全部交卷）', value: avgScore },
+    { metric: '导出口径', value: '仅导出个人最高成绩（每套试卷取最高分）' },
+    { metric: '平均分（按个人最高分）', value: avgScore },
     { metric: '最高分', value: maxScore },
     { metric: '最低分', value: minScore },
     { metric: '导出时间', value: formatDateTime(new Date().toISOString()) }
