@@ -451,6 +451,77 @@
     }
   }
 
+  function openJsonSchemaModal() {
+    const bodyHtml = `
+      <div class="schema-doc">
+        <h4>一、顶层字段说明（试卷基本信息）</h4>
+        <div class="table-wrap">
+          <table class="schema-table">
+            <thead>
+              <tr>
+                <th>字段名</th>
+                <th>类型</th>
+                <th>必填</th>
+                <th>默认值</th>
+                <th>说明与校验规则</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td><code>title</code></td><td>string</td><td><span class="req-tag">是</span></td><td>—</td><td>试卷标题，不能为空。</td></tr>
+              <tr><td><code>questions</code></td><td>Array</td><td><span class="req-tag">是</span></td><td>—</td><td>题目数组，至少包含 1 道题。</td></tr>
+              <tr><td><code>description</code></td><td>string</td><td>否</td><td><code>""</code></td><td>试卷简介/考试说明，展示在考生大厅卡片。</td></tr>
+              <tr><td><code>durationMinutes</code></td><td>number</td><td>否</td><td><code>30</code></td><td>考试时长（分钟），范围 1 ~ 300。</td></tr>
+              <tr><td><code>passingScore</code></td><td>number</td><td>否</td><td>总分 60%</td><td>及格分数线，须满足 <code>0 &lt;= passingScore &lt;= 总分</code>（总分由各题 <code>score</code> 自动求和）。</td></tr>
+              <tr><td><code>allowRetake</code></td><td>boolean</td><td>否</td><td><code>true</code></td><td>是否允许重复作答；<code>false</code> 表示每人仅能考一次。</td></tr>
+              <tr><td><code>enabled</code></td><td>boolean</td><td>否</td><td><code>true</code></td><td>导入后是否立即发布给考生可见。</td></tr>
+              <tr><td><code>id</code></td><td>string</td><td>否</td><td>自动生成</td><td>试卷 ID（仅限字母/数字/下划线/短横线）；若重复会自动加随机后缀防覆盖。</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h4>二、题目对象字段说明（<code>questions[]</code>）</h4>
+        <div class="table-wrap">
+          <table class="schema-table">
+            <thead>
+              <tr>
+                <th>字段名</th>
+                <th>类型</th>
+                <th>必填</th>
+                <th>默认值</th>
+                <th>说明与校验规则</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td><code>stem</code></td><td>string</td><td><span class="req-tag">是</span></td><td>—</td><td>题干文本，支持 <code>\\n</code> 换行（兼容别名 <code>question</code>）。</td></tr>
+              <tr><td><code>type</code></td><td>string</td><td>否</td><td>自动推断</td><td><code>single</code>（单选）、<code>multiple</code>（多选）、<code>judge</code>（判断）。省略时按 <code>answer</code> 是否为数组自动判断。</td></tr>
+              <tr><td><code>options</code></td><td>Array</td><td>单/多选<span class="req-tag">必填</span></td><td>判断默认 A/B</td><td>至少 2 项；支持对象数组 <code>[{"key":"A","text":"..."}]</code> 或简写字符串数组 <code>["选项A","选项B"]</code>；判断题可省略（自动生成 A=正确 / B=错误）。</td></tr>
+              <tr><td><code>answer</code></td><td>string / Array / boolean</td><td><span class="req-tag">是</span></td><td>—</td><td>标准答案（考前自动剥离）：<br>• 单选：如 <code>"A"</code><br>• 多选：数组 <code>["A","B"]</code> 或 <code>"A,B"</code>（全对才得分）<br>• 判断：支持 <code>A/B</code>、<code>true/false</code>、<code>正确/错误</code>、<code>对/错</code></td></tr>
+              <tr><td><code>score</code></td><td>number</td><td>否</td><td><code>10</code></td><td>本题分值，必须大于 0（支持小数）。</td></tr>
+              <tr><td><code>explanation</code></td><td>string</td><td>否</td><td><code>""</code></td><td>答案解析，交卷后在「逐题解析」中展示。</td></tr>
+              <tr><td><code>id</code></td><td>string</td><td>否</td><td><code>q1, q2...</code></td><td>题目编号；同卷重复时自动追加随机后缀去重。</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h4>三、上传限制与注意事项</h4>
+        <ul>
+          <li>单次上传文件最大 <strong>5 MB</strong>，需使用 <strong>UTF-8</strong> 编码（兼容 UTF-8 BOM）。</li>
+          <li>需符合标准 JSON 语法：键名必须双引号包裹，不支持注释及末尾多余逗号。</li>
+          <li>选项中 <code>key</code> 兼容别名 <code>label</code>，<code>text</code> 兼容 <code>value</code> / <code>content</code>；同题内选项编号不可重复。</li>
+        </ul>
+      </div>
+    `;
+    openModal({
+      title: '标准 JSON 试卷模板字段说明',
+      bodyHtml,
+      footerHtml: `
+        <a href="/api/admin/exams/template" class="btn btn-secondary btn-sm" download="sample-exam.json">下载标准 JSON 模板</a>
+        <button type="button" class="btn btn-primary btn-sm" data-modal-close="1">我知道了</button>
+      `,
+      large: true
+    });
+  }
+
   async function openPreviewExamModal(examId) {
     try {
       const data = await apiFetch(`/api/admin/exams/${encodeURIComponent(examId)}`);
@@ -1008,6 +1079,7 @@
     }
   });
 
+  document.getElementById('btn-open-json-schema').addEventListener('click', openJsonSchemaModal);
   document.getElementById('btn-submit-file-exam').addEventListener('click', uploadFileExam);
   document.getElementById('btn-submit-paste-exam').addEventListener('click', uploadPasteExam);
   document.getElementById('btn-load-sample-paste').addEventListener('click', () => {

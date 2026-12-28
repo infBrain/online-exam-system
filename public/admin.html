@@ -173,7 +173,10 @@
                 <h2 class="panel-title">上传试卷与答案（JSON 格式）</h2>
                 <p class="form-hint" style="margin-top:2px;">支持单选题（single）、多选题（multiple）与判断题（judge），上传后即时发布到考生端。</p>
               </div>
-              <a href="/api/admin/exams/template" class="btn btn-secondary btn-sm" download="sample-exam.json">下载标准 JSON 模板</a>
+              <div class="toolbar-group">
+                <button type="button" id="btn-open-json-schema" class="btn btn-secondary btn-sm">JSON 字段说明</button>
+                <a href="/api/admin/exams/template" class="btn btn-secondary btn-sm" download="sample-exam.json">下载标准 JSON 模板</a>
+              </div>
             </div>
 
             <div class="upload-tabs">
