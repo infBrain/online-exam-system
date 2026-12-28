@@ -544,6 +544,18 @@ function deleteUser(userId) {
   return getDb().prepare('DELETE FROM users WHERE id = ?').run(String(userId)).changes > 0;
 }
 
+function deleteUsersBatch(userIds) {
+  const d = getDb();
+  const stmt = d.prepare('DELETE FROM users WHERE id = ?');
+  return d.transaction((ids) => {
+    let deleted = 0;
+    for (const id of ids) {
+      deleted += stmt.run(String(id)).changes;
+    }
+    return deleted;
+  })(userIds);
+}
+
 function countActiveAdminsExcluding(userId) {
   return getDb()
     .prepare("SELECT COUNT(*) AS c FROM users WHERE role = 'admin' AND status = 'active' AND id != ?")
@@ -594,6 +606,18 @@ function updateExam(exam) {
 
 function deleteExam(examId) {
   return getDb().prepare('DELETE FROM exams WHERE id = ?').run(String(examId)).changes > 0;
+}
+
+function deleteExamsBatch(examIds) {
+  const d = getDb();
+  const stmt = d.prepare('DELETE FROM exams WHERE id = ?');
+  return d.transaction((ids) => {
+    let deleted = 0;
+    for (const id of ids) {
+      deleted += stmt.run(String(id)).changes;
+    }
+    return deleted;
+  })(examIds);
 }
 
 // ---------- Sessions (token hashes only) ----------
@@ -721,6 +745,18 @@ function deleteRecordById(recordId) {
   return getDb().prepare('DELETE FROM records WHERE record_id = ?').run(String(recordId)).changes > 0;
 }
 
+function deleteRecordsBatch(recordIds) {
+  const d = getDb();
+  const stmt = d.prepare('DELETE FROM records WHERE record_id = ?');
+  return d.transaction((ids) => {
+    let deleted = 0;
+    for (const id of ids) {
+      deleted += stmt.run(String(id)).changes;
+    }
+    return deleted;
+  })(recordIds);
+}
+
 // ---------- Login attempts & audit ----------
 function getLoginAttempt(key) {
   const r = getDb().prepare('SELECT * FROM login_attempts WHERE key = ?').get(key);
@@ -793,6 +829,7 @@ module.exports = {
   createUsersBatch,
   updateUser,
   deleteUser,
+  deleteUsersBatch,
   countActiveAdminsExcluding,
   countExams,
   loadExamSummaries,
@@ -801,6 +838,7 @@ module.exports = {
   createExam,
   updateExam,
   deleteExam,
+  deleteExamsBatch,
   createSessionRecord,
   findSessionByTokenHash,
   deleteSessionByTokenHash,
@@ -818,6 +856,7 @@ module.exports = {
   listAllRecords,
   findRecordById,
   deleteRecordById,
+  deleteRecordsBatch,
   getLoginAttempt,
   recordLoginFailureInDb,
   clearLoginAttempt,

@@ -202,12 +202,16 @@
           <div class="card panel-card">
             <div class="panel-header">
               <h2 class="panel-title">已导入试卷列表</h2>
-              <button type="button" id="btn-refresh-admin-exams" class="btn btn-secondary btn-sm">刷新</button>
+              <div class="toolbar-group">
+                <button type="button" id="btn-batch-delete-exams" class="btn btn-danger-outline btn-sm hidden">批量删除 (<span id="exams-selected-count">0</span>)</button>
+                <button type="button" id="btn-refresh-admin-exams" class="btn btn-secondary btn-sm">刷新</button>
+              </div>
             </div>
             <div class="table-wrap">
               <table class="data-table">
                 <thead>
                   <tr>
+                    <th class="col-check"><input type="checkbox" id="exams-select-all" aria-label="全选试卷"></th>
                     <th>试卷名称</th>
                     <th>题量</th>
                     <th>总分 / 分数线</th>
@@ -235,6 +239,7 @@
               </select>
             </div>
             <div class="toolbar-group">
+              <button type="button" id="btn-batch-delete-users" class="btn btn-danger-outline btn-sm hidden">批量删除 (<span id="users-selected-count">0</span>)</button>
               <button type="button" id="btn-open-batch-user" class="btn btn-secondary btn-sm">批量导入 JSON</button>
               <button type="button" id="btn-open-add-user" class="btn btn-primary btn-sm">+ 新增用户</button>
             </div>
@@ -244,6 +249,7 @@
             <table class="data-table">
               <thead>
                 <tr>
+                  <th class="col-check"><input type="checkbox" id="users-select-all" aria-label="全选用户"></th>
                   <th>账号</th>
                   <th>姓名</th>
                   <th>部门/班级</th>
@@ -275,12 +281,16 @@
               </select>
               <input id="rec-search-input" class="form-input" type="search" placeholder="搜索考生或试卷">
             </div>
+            <div class="toolbar-group">
+              <button type="button" id="btn-batch-delete-records" class="btn btn-danger-outline btn-sm hidden">批量删除 (<span id="records-selected-count">0</span>)</button>
+            </div>
           </div>
 
           <div class="card table-wrap">
             <table class="data-table">
               <thead>
                 <tr>
+                  <th class="col-check"><input type="checkbox" id="records-select-all" aria-label="全选答题记录"></th>
                   <th>考生</th>
                   <th>部门</th>
                   <th>试卷</th>

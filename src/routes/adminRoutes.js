@@ -18,15 +18,18 @@ const {
   createUsersBatch,
   updateUser,
   deleteUser,
+  deleteUsersBatch,
   countActiveAdminsExcluding,
   loadExamSummaries,
   findExamById,
   createExam,
   updateExam,
   deleteExam,
+  deleteExamsBatch,
   listAllRecords,
   findRecordById,
-  deleteRecordById
+  deleteRecordById,
+  deleteRecordsBatch
 } = require('../storage');
 const { validateAndNormalizeExamPayload } = require('../grader');
 const { generateScoreExcel } = require('../excelExporter');
@@ -308,6 +311,18 @@ router.patch('/api/admin/exams/:examId', (req, res) => {
   return res.json({ exam });
 });
 
+// Batch delete exams
+router.post('/api/admin/exams/batch-delete', (req, res) => {
+  const ids = Array.isArray(req.body?.ids)
+    ? [...new Set(req.body.ids.map((v) => String(v || '').trim()).filter(Boolean))]
+    : [];
+  if (ids.length === 0) {
+    return res.status(400).json({ error: '请选择要删除的试卷' });
+  }
+  const deletedCount = deleteExamsBatch(ids);
+  return res.json({ ok: true, deletedCount });
+});
+
 // Delete exam
 router.delete('/api/admin/exams/:examId', (req, res) => {
   if (!deleteExam(req.params.examId)) {
@@ -542,6 +557,42 @@ router.patch('/api/admin/users/:userId', async (req, res) => {
   }
 });
 
+// Batch delete users (protects current admin and last active admin)
+router.post('/api/admin/users/batch-delete', (req, res) => {
+  const ids = Array.isArray(req.body?.ids)
+    ? [...new Set(req.body.ids.map((v) => String(v || '').trim()).filter(Boolean))]
+    : [];
+  if (ids.length === 0) {
+    return res.status(400).json({ error: '请选择要删除的用户' });
+  }
+
+  const deletableIds = [];
+  const skipped = [];
+  for (const id of ids) {
+    if (id === req.admin.id) {
+      skipped.push({ id, reason: '不能删除当前登录的管理员账号' });
+      continue;
+    }
+    deletableIds.push(id);
+  }
+
+  if (deletableIds.length === 0) {
+    return res.status(400).json({ error: skipped[0]?.reason || '没有可删除的用户' });
+  }
+
+  const allUsers = loadUsers();
+  const deleteSet = new Set(deletableIds);
+  const remainingActiveAdmins = allUsers.filter(
+    (u) => !deleteSet.has(u.id) && u.role === 'admin' && u.status === 'active'
+  );
+  if (remainingActiveAdmins.length === 0) {
+    return res.status(400).json({ error: '不能删除最后一个可用管理员账号' });
+  }
+
+  const deletedCount = deleteUsersBatch(deletableIds);
+  return res.json({ ok: true, deletedCount, skippedCount: skipped.length, skipped });
+});
+
 // Delete user
 router.delete('/api/admin/users/:userId', (req, res) => {
   const target = findUserById(req.params.userId);
@@ -626,7 +677,19 @@ router.get('/api/admin/records/:recordId', (req, res) => {
   return res.json({ record });
 });
 
-// Delete a record JSON file from disk
+// Batch delete records
+router.post('/api/admin/records/batch-delete', (req, res) => {
+  const ids = Array.isArray(req.body?.ids)
+    ? [...new Set(req.body.ids.map((v) => String(v || '').trim()).filter(Boolean))]
+    : [];
+  if (ids.length === 0) {
+    return res.status(400).json({ error: '请选择要删除的答题记录' });
+  }
+  const deletedCount = deleteRecordsBatch(ids);
+  return res.json({ ok: true, deletedCount });
+});
+
+// Delete a record from SQLite
 router.delete('/api/admin/records/:recordId', (req, res) => {
   const ok = deleteRecordById(req.params.recordId);
   if (!ok) {

@@ -17,12 +17,60 @@
     usersPageSize: 20,
     recordsPage: 1,
     recordsPageSize: 20,
+    selectedExamIds: new Set(),
+    selectedUserIds: new Set(),
+    selectedRecordIds: new Set(),
     charts: {
       participation: null,
       distribution: null,
       comparison: null
     }
   };
+
+  function syncSelectionUI(tbodyId, selectAllId, btnId, countId, selectedSet) {
+    const tbody = document.getElementById(tbodyId);
+    const selectAll = document.getElementById(selectAllId);
+    const btn = document.getElementById(btnId);
+    const countEl = document.getElementById(countId);
+    const boxes = tbody ? [...tbody.querySelectorAll('input[data-select-id]:not(:disabled)')] : [];
+    const checkedCount = boxes.filter((b) => selectedSet.has(b.dataset.selectId)).length;
+
+    if (selectAll) {
+      selectAll.disabled = boxes.length === 0;
+      selectAll.checked = boxes.length > 0 && checkedCount === boxes.length;
+      selectAll.indeterminate = checkedCount > 0 && checkedCount < boxes.length;
+    }
+    if (countEl) countEl.textContent = String(selectedSet.size);
+    if (btn) btn.classList.toggle('hidden', selectedSet.size === 0);
+  }
+
+  function wireSelectionEvents({ tbodyId, selectAllId, btnId, countId, selectedSet, onBatchDelete }) {
+    const tbody = document.getElementById(tbodyId);
+    const selectAll = document.getElementById(selectAllId);
+    const btn = document.getElementById(btnId);
+
+    tbody.addEventListener('change', (e) => {
+      const cb = e.target.closest('input[data-select-id]');
+      if (!cb || cb.disabled) return;
+      if (cb.checked) selectedSet.add(cb.dataset.selectId);
+      else selectedSet.delete(cb.dataset.selectId);
+      syncSelectionUI(tbodyId, selectAllId, btnId, countId, selectedSet);
+    });
+
+    selectAll.addEventListener('change', () => {
+      const boxes = tbody.querySelectorAll('input[data-select-id]:not(:disabled)');
+      boxes.forEach((cb) => {
+        cb.checked = selectAll.checked;
+        if (selectAll.checked) selectedSet.add(cb.dataset.selectId);
+        else selectedSet.delete(cb.dataset.selectId);
+      });
+      syncSelectionUI(tbodyId, selectAllId, btnId, countId, selectedSet);
+    });
+
+    btn.addEventListener('click', () => {
+      if (selectedSet.size > 0) onBatchDelete([...selectedSet]);
+    });
+  }
 
   function showAdminView(loggedIn) {
     document.getElementById('admin-login-view').classList.toggle('hidden', loggedIn);
@@ -356,13 +404,16 @@
   // Exams & JSON Upload
   async function loadAdminExams() {
     await loadExamsCatalog();
+    state.selectedExamIds.clear();
     const tbody = document.getElementById('admin-exams-tbody');
     if (state.exams.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:24px;">暂无试卷，请在上方上传 JSON 试卷</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:24px;">暂无试卷，请在上方上传 JSON 试卷</td></tr>`;
+      syncSelectionUI('admin-exams-tbody', 'exams-select-all', 'btn-batch-delete-exams', 'exams-selected-count', state.selectedExamIds);
       return;
     }
     tbody.innerHTML = state.exams.map((exam) => `
       <tr>
+        <td class="col-check"><input type="checkbox" data-select-id="${escapeHtml(exam.id)}" aria-label="选择试卷"></td>
         <td>
           <div style="font-weight:600;">${escapeHtml(exam.title)}</div>
           <div style="font-size:12px;color:var(--text-muted);">${escapeHtml(exam.id)}</div>
@@ -381,6 +432,7 @@
         </td>
       </tr>
     `).join('');
+    syncSelectionUI('admin-exams-tbody', 'exams-select-all', 'btn-batch-delete-exams', 'exams-selected-count', state.selectedExamIds);
   }
 
   function showUploadError(msg) {
@@ -715,13 +767,18 @@
   }
 
   function renderUsers(users) {
+    state.selectedUserIds.clear();
     const tbody = document.getElementById('admin-users-tbody');
     if (users.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:24px;">未找到匹配用户</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="10" style="text-align:center;color:var(--text-muted);padding:24px;">未找到匹配用户</td></tr>`;
+      syncSelectionUI('admin-users-tbody', 'users-select-all', 'btn-batch-delete-users', 'users-selected-count', state.selectedUserIds);
       return;
     }
-    tbody.innerHTML = users.map((u) => `
+    tbody.innerHTML = users.map((u) => {
+      const isSelf = state.admin && u.id === state.admin.id;
+      return `
       <tr>
+        <td class="col-check"><input type="checkbox" data-select-id="${escapeHtml(u.id)}" ${isSelf ? 'disabled title="当前登录管理员不可删除"' : ''} aria-label="选择用户"></td>
         <td style="font-weight:600;">${escapeHtml(u.username)}</td>
         <td>${escapeHtml(u.displayName || '-')}</td>
         <td>${escapeHtml(u.department || '-')}</td>
@@ -734,11 +791,13 @@
           <div class="table-actions">
             <button type="button" class="btn btn-secondary btn-sm" data-edit-user='${escapeHtml(JSON.stringify({ id: u.id, username: u.username, displayName: u.displayName, department: u.department, role: u.role, status: u.status }))}'>编辑</button>
             <button type="button" class="btn btn-ghost btn-sm" data-toggle-user-status="${escapeHtml(u.id)}" data-next-status="${u.status === 'active' ? 'disabled' : 'active'}">${u.status === 'active' ? '禁用' : '启用'}</button>
-            ${u.id !== state.admin.id ? `<button type="button" class="btn btn-danger-outline btn-sm" data-delete-user="${escapeHtml(u.id)}" data-username="${escapeHtml(u.username)}">删除</button>` : ''}
+            ${!isSelf ? `<button type="button" class="btn btn-danger-outline btn-sm" data-delete-user="${escapeHtml(u.id)}" data-username="${escapeHtml(u.username)}">删除</button>` : ''}
           </div>
         </td>
       </tr>
-    `).join('');
+    `;
+    }).join('');
+    syncSelectionUI('admin-users-tbody', 'users-select-all', 'btn-batch-delete-users', 'users-selected-count', state.selectedUserIds);
   }
 
   function openAddUserModal() {
@@ -944,16 +1003,19 @@
   }
 
   function renderRecords(records) {
+    state.selectedRecordIds.clear();
     const tbody = document.getElementById('admin-records-tbody');
     const empty = document.getElementById('admin-records-empty');
     if (records.length === 0) {
       tbody.innerHTML = '';
       empty.classList.remove('hidden');
+      syncSelectionUI('admin-records-tbody', 'records-select-all', 'btn-batch-delete-records', 'records-selected-count', state.selectedRecordIds);
       return;
     }
     empty.classList.add('hidden');
     tbody.innerHTML = records.map((r) => `
       <tr>
+        <td class="col-check"><input type="checkbox" data-select-id="${escapeHtml(r.recordId)}" aria-label="选择答题记录"></td>
         <td><strong>${escapeHtml(r.displayName)}</strong><div style="font-size:12px;color:var(--text-muted);">${escapeHtml(r.username)}</div></td>
         <td>${escapeHtml(r.department || '-')}</td>
         <td>${escapeHtml(r.examTitle)}</td>
@@ -971,6 +1033,7 @@
         </td>
       </tr>
     `).join('');
+    syncSelectionUI('admin-records-tbody', 'records-select-all', 'btn-batch-delete-records', 'records-selected-count', state.selectedRecordIds);
   }
 
   async function openRecordDetailModal(recordId) {
@@ -1196,6 +1259,62 @@
       try {
         await apiFetch(`/api/admin/records/${encodeURIComponent(d.dataset.delAdminRec)}`, { method: 'DELETE' });
         showToast('记录已删除', 'success');
+        loadRecords();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    }
+  });
+
+  // Batch selection & deletion wiring
+  wireSelectionEvents({
+    tbodyId: 'admin-exams-tbody',
+    selectAllId: 'exams-select-all',
+    btnId: 'btn-batch-delete-exams',
+    countId: 'exams-selected-count',
+    selectedSet: state.selectedExamIds,
+    onBatchDelete: async (ids) => {
+      if (!window.confirm(`确认批量删除选中的 ${ids.length} 套试卷吗？已有历史答题记录仍会保留。`)) return;
+      try {
+        const res = await apiFetch('/api/admin/exams/batch-delete', { method: 'POST', body: { ids } });
+        showToast(`已批量删除 ${res.deletedCount} 套试卷`, 'success');
+        await loadAdminExams();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    }
+  });
+
+  wireSelectionEvents({
+    tbodyId: 'admin-users-tbody',
+    selectAllId: 'users-select-all',
+    btnId: 'btn-batch-delete-users',
+    countId: 'users-selected-count',
+    selectedSet: state.selectedUserIds,
+    onBatchDelete: async (ids) => {
+      if (!window.confirm(`确认批量删除选中的 ${ids.length} 个用户账号吗？删除后其在线会话与未交卷草稿将一并清除。`)) return;
+      try {
+        const res = await apiFetch('/api/admin/users/batch-delete', { method: 'POST', body: { ids } });
+        const extra = res.skippedCount ? `，跳过 ${res.skippedCount} 个` : '';
+        showToast(`已批量删除 ${res.deletedCount} 个账号${extra}`, 'success');
+        loadUsers();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    }
+  });
+
+  wireSelectionEvents({
+    tbodyId: 'admin-records-tbody',
+    selectAllId: 'records-select-all',
+    btnId: 'btn-batch-delete-records',
+    countId: 'records-selected-count',
+    selectedSet: state.selectedRecordIds,
+    onBatchDelete: async (ids) => {
+      if (!window.confirm(`确认批量删除选中的 ${ids.length} 条答题记录吗？此操作不可恢复。`)) return;
+      try {
+        const res = await apiFetch('/api/admin/records/batch-delete', { method: 'POST', body: { ids } });
+        showToast(`已批量删除 ${res.deletedCount} 条答题记录`, 'success');
         loadRecords();
       } catch (err) {
         showToast(err.message, 'error');

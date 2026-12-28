@@ -743,3 +743,83 @@ test('Server-side auto-submit: expired drafts are graded even when browser is cl
   const histAfterRetake = await reqJson('/api/exam/records', { cookie });
   assert.equal(histAfterRetake.data.records.every((r) => r.canReview === true), true);
 });
+
+test('Admin batch delete: exams, users (with self-admin protection), and records', async () => {
+  const adminLogin = await reqJson('/api/admin/auth/login', {
+    method: 'POST',
+    body: { username: 'admin', password: 'admin123' }
+  });
+  assert.equal(adminLogin.status, 200);
+  const adminCookie = adminLogin.cookie;
+  const adminId = adminLogin.data.user.id;
+
+  // 1. Batch delete exams
+  const mkExam = (title) => reqJson('/api/admin/exams/upload', {
+    method: 'POST',
+    cookie: adminCookie,
+    body: {
+      title,
+      durationMinutes: 10,
+      passingScore: 10,
+      questions: [{ type: 'judge', stem: '测试题', answer: 'A', score: 10 }]
+    }
+  });
+  const e1 = await mkExam('批量删除测试卷1');
+  const e2 = await mkExam('批量删除测试卷2');
+  assert.equal(e1.status, 201);
+  assert.equal(e2.status, 201);
+
+  const delExams = await reqJson('/api/admin/exams/batch-delete', {
+    method: 'POST',
+    cookie: adminCookie,
+    body: { ids: [e1.data.exam.id, e2.data.exam.id] }
+  });
+  assert.equal(delExams.status, 200);
+  assert.equal(delExams.data.deletedCount, 2);
+  assert.equal((await reqJson(`/api/admin/exams/${e1.data.exam.id}`, { cookie: adminCookie })).status, 404);
+
+  // 2. Batch delete users (cannot delete currently logged-in admin)
+  const u1 = await reqJson('/api/admin/users', {
+    method: 'POST',
+    cookie: adminCookie,
+    body: { username: 'bdel1@cstcloud.cn', displayName: '批删甲', department: '科技云运行与技术发展部', password: 'password123' }
+  });
+  const u2 = await reqJson('/api/admin/users', {
+    method: 'POST',
+    cookie: adminCookie,
+    body: { username: 'bdel2@cstcloud.cn', displayName: '批删乙', department: '科技云运行与技术发展部', password: 'password123' }
+  });
+  assert.equal(u1.status, 201);
+  assert.equal(u2.status, 201);
+
+  const delSelfOnly = await reqJson('/api/admin/users/batch-delete', {
+    method: 'POST',
+    cookie: adminCookie,
+    body: { ids: [adminId] }
+  });
+  assert.equal(delSelfOnly.status, 400);
+
+  const delUsers = await reqJson('/api/admin/users/batch-delete', {
+    method: 'POST',
+    cookie: adminCookie,
+    body: { ids: [u1.data.user.id, u2.data.user.id, adminId] }
+  });
+  assert.equal(delUsers.status, 200);
+  assert.equal(delUsers.data.deletedCount, 2);
+  assert.equal(delUsers.data.skippedCount, 1);
+
+  // 3. Batch delete records
+  const recsBefore = await reqJson('/api/admin/records?page=1&pageSize=2', { cookie: adminCookie });
+  assert.equal(recsBefore.status, 200);
+  assert.equal(recsBefore.data.records.length, 2);
+  const recIds = recsBefore.data.records.map((r) => r.recordId);
+
+  const delRecs = await reqJson('/api/admin/records/batch-delete', {
+    method: 'POST',
+    cookie: adminCookie,
+    body: { ids: recIds }
+  });
+  assert.equal(delRecs.status, 200);
+  assert.equal(delRecs.data.deletedCount, 2);
+  assert.equal((await reqJson(`/api/admin/records/${recIds[0]}`, { cookie: adminCookie })).status, 404);
+});
