@@ -66,36 +66,6 @@
   color: var(--text-primary);
   box-shadow: var(--shadow-xs);
 }
-.demo-box {
-  margin-top: 20px;
-  padding-top: 16px;
-  border-top: 1px solid var(--border-color);
-}
-.demo-box-title {
-  font-size: 12px;
-  color: var(--text-muted);
-  margin-bottom: 8px;
-}
-.demo-pills {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.demo-pill {
-  padding: 5px 10px;
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-full);
-  background: var(--bg-canvas);
-  color: var(--text-secondary);
-  font-size: 12px;
-  cursor: pointer;
-  transition: all var(--transition);
-}
-.demo-pill:hover {
-  border-color: var(--primary-border);
-  background: var(--primary-soft);
-  color: var(--primary);
-}
 .auth-footer-link {
   margin-top: 18px;
   text-align: center;

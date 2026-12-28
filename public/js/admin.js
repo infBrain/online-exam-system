@@ -1021,10 +1021,6 @@
 
   // Event Wiring
   document.getElementById('form-admin-login').addEventListener('submit', handleAdminLogin);
-  document.getElementById('fill-admin-demo').addEventListener('click', () => {
-    document.getElementById('admin-username').value = 'admin';
-    document.getElementById('admin-password').value = 'admin123';
-  });
   document.getElementById('btn-admin-logout').addEventListener('click', handleAdminLogout);
 
   document.querySelectorAll('[data-admin-tab]').forEach((btn) => {

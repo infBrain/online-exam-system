@@ -61,7 +61,6 @@
     document.getElementById('tab-register').setAttribute('aria-selected', String(!isLogin));
     document.getElementById('form-login').classList.toggle('hidden', !isLogin);
     document.getElementById('form-register').classList.toggle('hidden', isLogin);
-    document.getElementById('demo-accounts-box').classList.toggle('hidden', !isLogin);
     hideAuthError();
   }
 
@@ -758,13 +757,6 @@
     } else if (!email || isValidEmail(email)) {
       hideAuthError();
     }
-  });
-
-  document.querySelectorAll('.demo-pill').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      document.getElementById('login-username').value = btn.dataset.user;
-      document.getElementById('login-password').value = btn.dataset.pass;
-    });
   });
 
   document.getElementById('btn-logout').addEventListener('click', handleLogout);
