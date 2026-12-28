@@ -89,10 +89,119 @@ window.ExamUI = (function () {
     return String(ans);
   }
 
+  // ---------- RSA-OAEP password transport encryption ----------
+  let keyInfoCache = null;
+
+  function resetPublicKeyCache() {
+    keyInfoCache = null;
+  }
+
+  async function getKeyInfo() {
+    if (!keyInfoCache) {
+      const info = await apiFetch('/api/auth/public-key');
+      keyInfoCache = {
+        keyId: info.keyId,
+        publicKey: info.publicKey,
+        clockOffsetMs: Number(info.serverNow) - Date.now()
+      };
+    }
+    return keyInfoCache;
+  }
+
+  function randomNonce() {
+    const bytes = new Uint8Array(16);
+    if (window.crypto && window.crypto.getRandomValues) {
+      window.crypto.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    }
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  function bytesToBase64(bytes) {
+    let bin = '';
+    const arr = new Uint8Array(bytes);
+    for (let i = 0; i < arr.length; i++) bin += String.fromCharCode(arr[i]);
+    return btoa(bin);
+  }
+
+  function pemToDer(pem) {
+    const b64 = pem.replace(/-----[^-]+-----/g, '').replace(/\s+/g, '');
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out.buffer;
+  }
+
+  function loadForge() {
+    if (window.forge) return Promise.resolve(window.forge);
+    return new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = '/vendor/forge.min.js';
+      script.onload = () => resolve(window.forge);
+      script.onerror = () => reject(new Error('加密组件加载失败'));
+      document.head.appendChild(script);
+    });
+  }
+
+  async function encryptPassword(password) {
+    const info = await getKeyInfo();
+    const payload = JSON.stringify({
+      p: String(password),
+      ts: Date.now() + info.clockOffsetMs,
+      n: randomNonce()
+    });
+
+    let encryptedPassword;
+    if (window.crypto && window.crypto.subtle) {
+      const key = await window.crypto.subtle.importKey(
+        'spki',
+        pemToDer(info.publicKey),
+        { name: 'RSA-OAEP', hash: 'SHA-256' },
+        false,
+        ['encrypt']
+      );
+      const cipher = await window.crypto.subtle.encrypt(
+        { name: 'RSA-OAEP' },
+        key,
+        new TextEncoder().encode(payload)
+      );
+      encryptedPassword = bytesToBase64(cipher);
+    } else {
+      // Plain-HTTP LAN access has no WebCrypto: fall back to node-forge
+      const forge = await loadForge();
+      const publicKey = forge.pki.publicKeyFromPem(info.publicKey);
+      const cipher = publicKey.encrypt(forge.util.encodeUtf8(payload), 'RSA-OAEP', {
+        md: forge.md.sha256.create(),
+        mgf1: { md: forge.md.sha256.create() }
+      });
+      encryptedPassword = forge.util.encode64(cipher);
+    }
+    return { encryptedPassword, keyId: info.keyId };
+  }
+
+  // POST with a body builder; if the server key rotated (restart), refresh the key and retry once
+  async function authPost(url, buildBody) {
+    const send = async () => apiFetch(url, { method: 'POST', body: await buildBody() });
+    try {
+      return await send();
+    } catch (err) {
+      const code = err && err.data && err.data.code;
+      if (code === 'KEY_EXPIRED' || code === 'REQUEST_EXPIRED') {
+        resetPublicKeyCache();
+        return send();
+      }
+      throw err;
+    }
+  }
+
   return {
     escapeHtml,
     showToast,
     apiFetch,
+    encryptPassword,
+    resetPublicKeyCache,
+    authPost,
     formatDateTime,
     formatDuration,
     typeLabel,

@@ -3,9 +3,11 @@ const crypto = require('crypto');
 const { requireCandidate } = require('../auth');
 const {
   loadExams,
+  findExamById,
   loadDraft,
   saveDraft,
   deleteDraft,
+  listUserDraftExamIds,
   saveRecordToDisk,
   listUserRecords,
   findRecordById
@@ -18,12 +20,13 @@ router.use('/api/exam', requireCandidate);
 
 // List available exams with current user's status
 router.get('/api/exam/exams', (req, res) => {
-  const exams = loadExams().filter((e) => e.enabled);
+  const exams = loadExams({ enabledOnly: true });
   const myRecords = listUserRecords(req.user.id);
+  const draftExamIds = new Set(listUserDraftExamIds(req.user.id));
 
   const list = exams.map((exam) => {
     const attempts = myRecords.filter((r) => r.examId === exam.id);
-    const draft = loadDraft(req.user.id, exam.id);
+    const hasDraft = draftExamIds.has(exam.id);
     const latest = attempts[0] || null;
     const bestScore = attempts.length > 0
       ? Math.max(...attempts.map((a) => a.score))
@@ -39,7 +42,7 @@ router.get('/api/exam/exams', (req, res) => {
       passingScore: exam.passingScore,
       allowRetake: exam.allowRetake,
       questionCount: exam.questions.length,
-      hasDraft: Boolean(draft),
+      hasDraft,
       attemptCount: attempts.length,
       latestRecordId: latest ? latest.recordId : null,
       latestScore: latest ? latest.score : null,
@@ -54,9 +57,8 @@ router.get('/api/exam/exams', (req, res) => {
 
 // Start or resume an exam (answers/explanations strictly stripped)
 router.post('/api/exam/exams/:examId/start', (req, res) => {
-  const exams = loadExams();
-  const exam = exams.find((e) => e.id === req.params.examId && e.enabled);
-  if (!exam) {
+  const exam = findExamById(req.params.examId);
+  if (!exam || !exam.enabled) {
     return res.status(404).json({ error: '试卷不存在或已下线' });
   }
 
@@ -107,9 +109,8 @@ router.post('/api/exam/exams/:examId/start', (req, res) => {
 
 // Save in-progress draft answers, flags, and current question index
 router.put('/api/exam/exams/:examId/draft', (req, res) => {
-  const exams = loadExams();
-  const exam = exams.find((e) => e.id === req.params.examId && e.enabled);
-  if (!exam) {
+  const exam = findExamById(req.params.examId);
+  if (!exam || !exam.enabled) {
     return res.status(404).json({ error: '试卷不存在或已下线' });
   }
 
@@ -147,9 +148,8 @@ router.put('/api/exam/exams/:examId/draft', (req, res) => {
 });
 
 // Submit exam, grade, and persist per-user JSON record to disk
-router.post('/api/exam/exams/:examId/submit', (req, res) => {
-  const exams = loadExams();
-  const exam = exams.find((e) => e.id === req.params.examId);
+router.post('/api/exam/exams/:examId/submit', async (req, res) => {
+  const exam = findExamById(req.params.examId);
   if (!exam) {
     return res.status(404).json({ error: '试卷不存在' });
   }
@@ -198,7 +198,13 @@ router.post('/api/exam/exams/:examId/submit', (req, res) => {
     flagged
   };
 
-  const { record: persisted } = saveRecordToDisk(recordPayload);
+  let persisted;
+  try {
+    ({ record: persisted } = await saveRecordToDisk(recordPayload));
+  } catch (err) {
+    console.error('[submit] failed to persist record:', err);
+    return res.status(500).json({ error: '保存答题记录失败，请重试' });
+  }
   deleteDraft(req.user.id, exam.id);
 
   return res.status(201).json({ record: persisted });

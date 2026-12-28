@@ -1,5 +1,8 @@
 (function () {
-  const { escapeHtml, showToast, apiFetch, formatDateTime, formatDuration, typeLabel, formatAnswerText } = window.ExamUI;
+  const { escapeHtml, showToast, apiFetch, formatDateTime, formatDuration, typeLabel, formatAnswerText, encryptPassword, authPost } = window.ExamUI;
+
+  const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+  const PASSWORD_REGEX = /^(?=.*[A-Za-z])(?=.*\d).{8,128}$/;
 
   const state = {
     user: null,
@@ -46,6 +49,8 @@
     const isLogin = mode === 'login';
     document.getElementById('tab-login').classList.toggle('active', isLogin);
     document.getElementById('tab-register').classList.toggle('active', !isLogin);
+    document.getElementById('tab-login').setAttribute('aria-selected', String(isLogin));
+    document.getElementById('tab-register').setAttribute('aria-selected', String(!isLogin));
     document.getElementById('form-login').classList.toggle('hidden', !isLogin);
     document.getElementById('form-register').classList.toggle('hidden', isLogin);
     document.getElementById('demo-accounts-box').classList.toggle('hidden', !isLogin);
@@ -59,6 +64,17 @@
   }
   function hideAuthError() {
     document.getElementById('auth-error').classList.add('hidden');
+  }
+
+  async function loadRegisterDepartments() {
+    try {
+      const data = await apiFetch('/api/auth/departments');
+      if (Array.isArray(data.departments) && data.departments.length > 0) {
+        document.getElementById('reg-department').innerHTML = data.departments
+          .map((d, i) => `<option value="${escapeHtml(d)}"${i === 0 ? ' selected' : ''}>${escapeHtml(d)}</option>`)
+          .join('');
+      }
+    } catch {}
   }
 
   async function initSession() {
@@ -80,9 +96,9 @@
     const btn = document.getElementById('btn-login-submit');
     btn.disabled = true;
     try {
-      const data = await apiFetch('/api/auth/login', {
-        method: 'POST',
-        body: { username, password }
+      const data = await authPost('/api/auth/login', async () => {
+        const enc = await encryptPassword(password);
+        return { username, encryptedPassword: enc.encryptedPassword, keyId: enc.keyId };
       });
       state.user = data.user;
       showToast(`欢迎回来，${state.user.displayName}`, 'success');
@@ -97,19 +113,47 @@
   async function handleRegister(e) {
     e.preventDefault();
     hideAuthError();
-    const payload = {
-      username: document.getElementById('reg-username').value.trim(),
-      displayName: document.getElementById('reg-display-name').value.trim(),
-      department: document.getElementById('reg-department').value.trim(),
-      password: document.getElementById('reg-password').value
-    };
+    const username = document.getElementById('reg-username').value.trim();
+    const confirmUsername = document.getElementById('reg-username-confirm').value.trim();
+    const displayName = document.getElementById('reg-display-name').value.trim();
+    const department = document.getElementById('reg-department').value.trim();
+    const password = document.getElementById('reg-password').value;
+    const confirmPassword = document.getElementById('reg-password-confirm').value;
+
+    if (!EMAIL_REGEX.test(username)) {
+      return showAuthError('请输入有效的邮箱地址作为账号');
+    }
+    if (username.toLowerCase() !== confirmUsername.toLowerCase()) {
+      return showAuthError('两次输入的邮箱账号不一致，请检查');
+    }
+    if (!department) {
+      return showAuthError('请选择所属部门');
+    }
+    if (!PASSWORD_REGEX.test(password)) {
+      return showAuthError('密码须为 8-128 位，且同时包含字母和数字');
+    }
+    if (password !== confirmPassword) {
+      return showAuthError('两次输入的密码不一致，请检查');
+    }
+
     const btn = document.getElementById('btn-register-submit');
     btn.disabled = true;
     try {
-      const data = await apiFetch('/api/auth/register', {
-        method: 'POST',
-        body: payload
+      const data = await authPost('/api/auth/register', async () => {
+        // Each ciphertext carries its own anti-replay nonce
+        const encPwd = await encryptPassword(password);
+        const encConfirm = await encryptPassword(confirmPassword);
+        return {
+          username,
+          confirmUsername,
+          displayName,
+          department,
+          encryptedPassword: encPwd.encryptedPassword,
+          encryptedConfirmPassword: encConfirm.encryptedPassword,
+          keyId: encPwd.keyId
+        };
       });
+      document.getElementById('form-register').reset();
       state.user = data.user;
       showToast('注册成功，已自动登录', 'success');
       enterLobby();
@@ -786,5 +830,6 @@
     }
   });
 
+  loadRegisterDepartments();
   initSession();
 })();

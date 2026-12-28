@@ -9,7 +9,8 @@ const ExcelJS = require('exceljs');
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'exam-test-'));
 process.env.EXAM_DATA_DIR = tmpDir;
 
-const { createApp } = require('../server');
+const crypto = require('node:crypto');
+const { createApp, closeDatabase } = require('../server');
 
 let server;
 let baseUrl;
@@ -63,6 +64,7 @@ test.before(async () => {
 
 test.after(async () => {
   await new Promise((resolve) => server.close(resolve));
+  closeDatabase();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
@@ -304,4 +306,287 @@ test('Full end-to-end exam flow, isolation, JSON disk persistence, admin upload,
   assert.ok(labels.includes('通过'));
   assert.ok(labels.includes('未通过'));
   assert.ok(labels.includes('未作答'));
+});
+
+test('Candidate registration: email account, double confirmation, department dropdown', async () => {
+  const deps = await reqJson('/api/auth/departments');
+  assert.equal(deps.status, 200);
+  assert.deepEqual(deps.data.departments, ['科技云运行与技术发展部']);
+
+  const dept = '科技云运行与技术发展部';
+  const valid = {
+    username: 'Tester@CstCloud.cn',
+    confirmUsername: 'Tester@CstCloud.cn',
+    password: 'secret123',
+    confirmPassword: 'secret123',
+    displayName: '测试员',
+    department: dept
+  };
+  const post = (override) => reqJson('/api/auth/register', { method: 'POST', body: { ...valid, ...override } });
+
+  assert.equal((await post({ username: 'notemail', confirmUsername: 'notemail' })).status, 400);
+  assert.equal((await post({ confirmUsername: 'other@cstcloud.cn' })).status, 400);
+  assert.equal((await post({ confirmPassword: 'different' })).status, 400);
+  assert.equal((await post({ password: '123', confirmPassword: '123' })).status, 400);
+  assert.equal((await post({ department: '其他部门' })).status, 400);
+  assert.equal((await post({ department: '' })).status, 400);
+
+  const ok = await post({});
+  assert.equal(ok.status, 201);
+  assert.equal(ok.data.user.username, 'tester@cstcloud.cn');
+  assert.equal(ok.data.user.department, dept);
+
+  assert.equal((await post({ username: 'TESTER@cstcloud.cn', confirmUsername: 'TESTER@cstcloud.cn' })).status, 409);
+
+  const login = await reqJson('/api/auth/login', {
+    method: 'POST',
+    body: { username: 'TESTER@CSTCLOUD.CN', password: 'secret123' }
+  });
+  assert.equal(login.status, 200);
+  assert.equal(login.data.user.username, 'tester@cstcloud.cn');
+});
+
+
+// ---------- Security helpers ----------
+function encryptWithKey(keyInfo, password) {
+  const payload = JSON.stringify({
+    p: password,
+    ts: Date.now(),
+    n: crypto.randomBytes(16).toString('hex')
+  });
+  return crypto
+    .publicEncrypt(
+      { key: keyInfo.publicKey, padding: crypto.constants.RSA_PKCS1_OAEP_PADDING, oaepHash: 'sha256' },
+      Buffer.from(payload, 'utf8')
+    )
+    .toString('base64');
+}
+
+test('Security: RSA password transport, anti-replay, headers, CSRF, brute-force lockout, session revocation', async () => {
+  const dept = '科技云运行与技术发展部';
+  const keyRes = await reqJson('/api/auth/public-key');
+  assert.equal(keyRes.status, 200);
+  assert.equal(keyRes.data.algorithm, 'RSA-OAEP-SHA256');
+  assert.ok(keyRes.data.publicKey.includes('BEGIN PUBLIC KEY'));
+  assert.equal(keyRes.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(keyRes.headers.get('x-frame-options'), 'DENY');
+  assert.ok((keyRes.headers.get('content-security-policy') || '').includes("default-src 'self'"));
+  assert.equal(keyRes.headers.get('cache-control'), 'no-store');
+  const keyInfo = keyRes.data;
+
+  // Encrypted registration (separate ciphertext for password and confirmation)
+  const email = 'enc.user@cstcloud.cn';
+  const reg = await reqJson('/api/auth/register', {
+    method: 'POST',
+    body: {
+      username: email,
+      confirmUsername: email,
+      displayName: '加密用户',
+      department: dept,
+      encryptedPassword: encryptWithKey(keyInfo, 'Passw0rdEnc'),
+      encryptedConfirmPassword: encryptWithKey(keyInfo, 'Passw0rdEnc'),
+      keyId: keyInfo.keyId
+    }
+  });
+  assert.equal(reg.status, 201);
+
+  // Weak password (no digit) rejected even when encrypted
+  const weak = await reqJson('/api/auth/register', {
+    method: 'POST',
+    body: {
+      username: 'weak.user@cstcloud.cn',
+      confirmUsername: 'weak.user@cstcloud.cn',
+      displayName: 'weak',
+      department: dept,
+      encryptedPassword: encryptWithKey(keyInfo, 'onlyletters'),
+      encryptedConfirmPassword: encryptWithKey(keyInfo, 'onlyletters'),
+      keyId: keyInfo.keyId
+    }
+  });
+  assert.equal(weak.status, 400);
+
+  // Encrypted login works once, replay of the same ciphertext is rejected
+  const cipher = encryptWithKey(keyInfo, 'Passw0rdEnc');
+  const login1 = await reqJson('/api/auth/login', {
+    method: 'POST',
+    body: { username: email, encryptedPassword: cipher, keyId: keyInfo.keyId }
+  });
+  assert.equal(login1.status, 200);
+  const replay = await reqJson('/api/auth/login', {
+    method: 'POST',
+    body: { username: email, encryptedPassword: cipher, keyId: keyInfo.keyId }
+  });
+  assert.equal(replay.status, 400);
+  assert.equal(replay.data.code, 'REPLAY_DETECTED');
+
+  // Unknown key id
+  const badKey = await reqJson('/api/auth/login', {
+    method: 'POST',
+    body: { username: email, encryptedPassword: cipher, keyId: 'key_old' }
+  });
+  assert.equal(badKey.status, 400);
+  assert.equal(badKey.data.code, 'KEY_EXPIRED');
+
+  // Encrypted admin login
+  const adminLogin = await reqJson('/api/admin/auth/login', {
+    method: 'POST',
+    body: { username: 'admin', encryptedPassword: encryptWithKey(keyInfo, 'admin123'), keyId: keyInfo.keyId }
+  });
+  assert.equal(adminLogin.status, 200);
+  const adminCookie = adminLogin.cookie;
+
+  // Session cookie must be HttpOnly + SameSite
+  const setCookie = (await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'bob', password: '123456' })
+  })).headers.get('set-cookie') || '';
+  assert.ok(setCookie.includes('HttpOnly'));
+  assert.ok(setCookie.includes('SameSite=Lax'));
+
+  // Cross-site POST is rejected
+  const csrf = await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' },
+    body: JSON.stringify({ username: 'bob', password: '123456' })
+  });
+  assert.equal(csrf.status, 403);
+
+  // Brute force lockout on a dedicated account
+  const bruteEmail = 'brute.user@cstcloud.cn';
+  const bruteReg = await reqJson('/api/auth/register', {
+    method: 'POST',
+    body: {
+      username: bruteEmail,
+      confirmUsername: bruteEmail,
+      displayName: 'brute',
+      department: dept,
+      password: 'Brute12345',
+      confirmPassword: 'Brute12345'
+    }
+  });
+  assert.equal(bruteReg.status, 201);
+  for (let i = 0; i < 5; i++) {
+    const bad = await reqJson('/api/auth/login', { method: 'POST', body: { username: bruteEmail, password: 'wrong-pass' } });
+    assert.equal(bad.status, 401);
+  }
+  const locked = await reqJson('/api/auth/login', { method: 'POST', body: { username: bruteEmail, password: 'Brute12345' } });
+  assert.equal(locked.status, 429);
+
+  // Admin password reset revokes active sessions immediately
+  const revokeEmail = 'revoke.user@cstcloud.cn';
+  const revokeReg = await reqJson('/api/auth/register', {
+    method: 'POST',
+    body: {
+      username: revokeEmail,
+      confirmUsername: revokeEmail,
+      displayName: 'revoke',
+      department: dept,
+      password: 'Revoke12345',
+      confirmPassword: 'Revoke12345'
+    }
+  });
+  assert.equal(revokeReg.status, 201);
+  const revokeCookie = revokeReg.cookie;
+  assert.equal((await reqJson('/api/auth/me', { cookie: revokeCookie })).status, 200);
+
+  const patch = await reqJson(`/api/admin/users/${revokeReg.data.user.id}`, {
+    method: 'PATCH',
+    cookie: adminCookie,
+    body: { encryptedPassword: encryptWithKey(keyInfo, 'NewPass12345'), keyId: keyInfo.keyId }
+  });
+  assert.equal(patch.status, 200);
+  assert.equal((await reqJson('/api/auth/me', { cookie: revokeCookie })).status, 401);
+  const relogin = await reqJson('/api/auth/login', { method: 'POST', body: { username: revokeEmail, password: 'NewPass12345' } });
+  assert.equal(relogin.status, 200);
+
+  // Disabling an account also revokes its session
+  const disable = await reqJson(`/api/admin/users/${revokeReg.data.user.id}`, {
+    method: 'PATCH',
+    cookie: adminCookie,
+    body: { status: 'disabled' }
+  });
+  assert.equal(disable.status, 200);
+  assert.notEqual((await reqJson('/api/auth/me', { cookie: relogin.cookie })).status, 200);
+});
+
+test('Concurrency: 200 candidates login, start, save draft and submit simultaneously', async () => {
+  const N = 200;
+  const examId = 'exam-security-compliance';
+  const adminLogin = await reqJson('/api/admin/auth/login', {
+    method: 'POST',
+    body: { username: 'admin', password: 'admin123' }
+  });
+  assert.equal(adminLogin.status, 200);
+  const adminCookie = adminLogin.cookie;
+
+  const batch = [];
+  for (let i = 1; i <= N; i++) {
+    batch.push({
+      username: `loaduser${String(i).padStart(3, '0')}@cstcloud.cn`,
+      displayName: `压测用户${i}`,
+      department: '科技云运行与技术发展部',
+      password: 'Load123456'
+    });
+  }
+  const batchRes = await reqJson('/api/admin/users/batch', { method: 'POST', cookie: adminCookie, body: { users: batch } });
+  assert.equal(batchRes.status, 201);
+  assert.equal(batchRes.data.createdCount, N);
+
+  const t0 = Date.now();
+  const logins = await Promise.all(
+    batch.map((u) => reqJson('/api/auth/login', { method: 'POST', body: { username: u.username, password: u.password } }))
+  );
+  assert.ok(logins.every((r) => r.status === 200), 'all 200 logins must succeed');
+  const cookies = logins.map((r) => r.cookie);
+
+  const starts = await Promise.all(
+    cookies.map((cookie) => reqJson(`/api/exam/exams/${examId}/start`, { method: 'POST', cookie }))
+  );
+  assert.ok(starts.every((r) => r.status === 200), 'all 200 starts must succeed');
+
+  const drafts = await Promise.all(
+    cookies.map((cookie) =>
+      reqJson(`/api/exam/exams/${examId}/draft`, {
+        method: 'PUT',
+        cookie,
+        body: { answers: { 'sec-q1': 'C' }, flagged: [], currentIndex: 1 }
+      })
+    )
+  );
+  assert.ok(drafts.every((r) => r.status === 200), 'all 200 draft saves must succeed');
+
+  const lists = await Promise.all(cookies.map((cookie) => reqJson('/api/exam/exams', { cookie })));
+  assert.ok(lists.every((r) => r.status === 200));
+
+  const submits = await Promise.all(
+    cookies.map((cookie) =>
+      reqJson(`/api/exam/exams/${examId}/submit`, {
+        method: 'POST',
+        cookie,
+        body: {
+          answers: { 'sec-q1': 'C', 'sec-q2': 'C', 'sec-q3': 'B', 'sec-q4': ['A', 'B', 'D'], 'sec-q5': 'B', 'sec-q6': 'A' },
+          flagged: []
+        }
+      })
+    )
+  );
+  assert.ok(submits.every((r) => r.status === 201), 'all 200 submits must succeed');
+  assert.ok(submits.every((r) => r.data.record.score === 100));
+  console.log(`# 200-user concurrent flow finished in ${Date.now() - t0} ms`);
+
+  const dash = await reqJson(`/api/admin/dashboard?examId=${examId}`, { cookie: adminCookie });
+  assert.equal(dash.status, 200);
+  assert.ok(dash.data.summary.participatedUsers >= N);
+
+  // JSON archive copies were written for every submission
+  const files = [];
+  (function walk(dir) {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, ent.name);
+      if (ent.isDirectory()) walk(p);
+      else if (ent.name.endsWith('.json')) files.push(p);
+    }
+  })(path.join(tmpDir, 'records'));
+  assert.ok(files.length >= N);
 });

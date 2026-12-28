@@ -2,13 +2,28 @@ const express = require('express');
 const fs = require('fs');
 const crypto = require('crypto');
 const multer = require('multer');
-const { SAMPLE_EXAM_FILE } = require('../config');
-const { requireAdmin, hashPassword, sanitizeUser } = require('../auth');
+const { SAMPLE_EXAM_FILE, EMAIL_REGEX } = require('../config');
+
+function isValidUsername(u) {
+  return /^[a-zA-Z0-9_-]{3,32}$/.test(u) || (EMAIL_REGEX.test(u) && u.length <= 254);
+}
+const { requireAdmin, hashPassword, sanitizeUser, destroyAllUserSessions } = require('../auth');
+const { SecurityError, extractPassword } = require('../security');
 const {
   loadUsers,
-  saveUsers,
+  listUsers,
+  findUserById,
+  findUserByUsername,
+  createUser,
+  createUsersBatch,
+  updateUser,
+  deleteUser,
+  countActiveAdminsExcluding,
   loadExams,
-  saveExams,
+  findExamById,
+  createExam,
+  updateExam,
+  deleteExam,
   listAllRecords,
   findRecordById,
   deleteRecordById
@@ -212,7 +227,7 @@ router.get('/api/admin/exams', (req, res) => {
 
 // Get full exam including answers for admin preview
 router.get('/api/admin/exams/:examId', (req, res) => {
-  const exam = loadExams().find((e) => e.id === req.params.examId);
+  const exam = findExamById(req.params.examId);
   if (!exam) {
     return res.status(404).json({ error: '试卷不存在' });
   }
@@ -242,26 +257,21 @@ router.post('/api/admin/exams/upload', upload.single('file'), (req, res) => {
     return res.status(400).json({ error: err.message });
   }
 
-  const exams = loadExams();
-  const existingIdx = exams.findIndex((e) => e.id === normalized.id);
-  if (existingIdx !== -1) {
+  if (findExamById(normalized.id)) {
     normalized.id = `${normalized.id}_${crypto.randomUUID().slice(0, 4)}`;
   }
 
-  exams.unshift(normalized);
-  saveExams(exams);
+  createExam(normalized);
   return res.status(201).json({ exam: normalized });
 });
 
 // Update exam settings
 router.patch('/api/admin/exams/:examId', (req, res) => {
-  const exams = loadExams();
-  const idx = exams.findIndex((e) => e.id === req.params.examId);
-  if (idx === -1) {
+  const exam = findExamById(req.params.examId);
+  if (!exam) {
     return res.status(404).json({ error: '试卷不存在' });
   }
 
-  const exam = exams[idx];
   if (req.body.title !== undefined) {
     const title = String(req.body.title).trim();
     if (!title) return res.status(400).json({ error: '试卷标题不能为空' });
@@ -292,31 +302,33 @@ router.patch('/api/admin/exams/:examId', (req, res) => {
   }
   exam.updatedAt = new Date().toISOString();
 
-  exams[idx] = exam;
-  saveExams(exams);
+  updateExam(exam);
   return res.json({ exam });
 });
 
 // Delete exam
 router.delete('/api/admin/exams/:examId', (req, res) => {
-  const exams = loadExams();
-  const next = exams.filter((e) => e.id !== req.params.examId);
-  if (next.length === exams.length) {
+  if (!deleteExam(req.params.examId)) {
     return res.status(404).json({ error: '试卷不存在' });
   }
-  saveExams(next);
   return res.json({ ok: true });
 });
 
 // List users enriched with submission stats
 router.get('/api/admin/users', (req, res) => {
-  const q = String(req.query.q || '').trim().toLowerCase();
-  const roleFilter = String(req.query.role || 'all');
-  const users = loadUsers();
-  const records = listAllRecords();
+  const users = listUsers({
+    q: String(req.query.q || ''),
+    role: String(req.query.role || 'all')
+  });
 
-  let list = users.map((u) => {
-    const uRecs = records.filter((r) => r.userId === u.id);
+  const recordsByUser = new Map();
+  for (const r of listAllRecords()) {
+    if (!recordsByUser.has(r.userId)) recordsByUser.set(r.userId, []);
+    recordsByUser.get(r.userId).push(r);
+  }
+
+  const list = users.map((u) => {
+    const uRecs = recordsByUser.get(u.id) || [];
     const latest = uRecs[0] || null;
     const bestScore = uRecs.length > 0 ? Math.max(...uRecs.map((r) => r.score)) : null;
     const everPassed = uRecs.some((r) => r.passed);
@@ -330,164 +342,187 @@ router.get('/api/admin/users', (req, res) => {
     };
   });
 
-  if (roleFilter === 'user' || roleFilter === 'admin') {
-    list = list.filter((u) => u.role === roleFilter);
-  }
-  if (q) {
-    list = list.filter((u) =>
-      u.username.toLowerCase().includes(q) ||
-      (u.displayName || '').toLowerCase().includes(q) ||
-      (u.department || '').toLowerCase().includes(q)
-    );
-  }
-
   return res.json({ users: list });
 });
 
+function sendAdminError(res, err) {
+  if (err instanceof SecurityError) {
+    return res.status(err.status).json({ error: err.message, code: err.code });
+  }
+  console.error('[admin error]', err);
+  return res.status(500).json({ error: '服务器内部错误' });
+}
+
 // Create single user
-router.post('/api/admin/users', (req, res) => {
-  const username = String(req.body?.username || '').trim();
-  const password = String(req.body?.password || '');
-  const displayName = String(req.body?.displayName || '').trim() || username;
-  const department = String(req.body?.department || '').trim() || '未分组';
-  const role = req.body?.role === 'admin' ? 'admin' : 'user';
-  const status = req.body?.status === 'disabled' ? 'disabled' : 'active';
+router.post('/api/admin/users', async (req, res) => {
+  try {
+    let username = String(req.body?.username || '').trim();
+    if (username.includes('@')) username = username.toLowerCase();
+    const password = extractPassword(req.body);
+    const displayName = String(req.body?.displayName || '').trim() || username;
+    const department = String(req.body?.department || '').trim() || '未分组';
+    const role = req.body?.role === 'admin' ? 'admin' : 'user';
+    const status = req.body?.status === 'disabled' ? 'disabled' : 'active';
 
-  if (!/^[a-zA-Z0-9_-]{3,32}$/.test(username)) {
-    return res.status(400).json({ error: '账号须为 3-32 位字母、数字、下划线或短横线' });
-  }
-  if (password.length < 6) {
-    return res.status(400).json({ error: '密码长度至少为 6 位' });
-  }
-
-  const users = loadUsers();
-  if (users.some((u) => u.username.toLowerCase() === username.toLowerCase())) {
-    return res.status(409).json({ error: '账号已存在' });
-  }
-
-  const newUser = {
-    id: `usr_${crypto.randomUUID().slice(0, 8)}`,
-    username,
-    passwordHash: hashPassword(password),
-    displayName,
-    department,
-    role,
-    status,
-    createdAt: new Date().toISOString()
-  };
-
-  users.push(newUser);
-  saveUsers(users);
-  return res.status(201).json({ user: sanitizeUser(newUser) });
-});
-
-// Batch import users from JSON array
-router.post('/api/admin/users/batch', (req, res) => {
-  const items = Array.isArray(req.body?.users) ? req.body.users : req.body;
-  if (!Array.isArray(items) || items.length === 0) {
-    return res.status(400).json({ error: '请提供非空的用户 JSON 数组' });
-  }
-
-  const users = loadUsers();
-  const existingNames = new Set(users.map((u) => u.username.toLowerCase()));
-  const created = [];
-  const skipped = [];
-
-  for (let i = 0; i < items.length; i++) {
-    const item = items[i];
-    const username = String(item?.username || '').trim();
-    const password = String(item?.password || '123456');
-    if (!/^[a-zA-Z0-9_-]{3,32}$/.test(username)) {
-      skipped.push({ index: i + 1, username, reason: '账号格式无效' });
-      continue;
+    if (!isValidUsername(username)) {
+      return res.status(400).json({ error: '账号须为有效邮箱或 3-32 位字母、数字、下划线、短横线' });
     }
     if (password.length < 6) {
-      skipped.push({ index: i + 1, username, reason: '密码不足 6 位' });
-      continue;
+      return res.status(400).json({ error: '密码长度至少为 6 位' });
     }
-    if (existingNames.has(username.toLowerCase())) {
-      skipped.push({ index: i + 1, username, reason: '账号已存在' });
-      continue;
+    if (findUserByUsername(username)) {
+      return res.status(409).json({ error: '账号已存在' });
     }
 
     const newUser = {
       id: `usr_${crypto.randomUUID().slice(0, 8)}`,
       username,
-      passwordHash: hashPassword(password),
-      displayName: String(item.displayName || '').trim() || username,
-      department: String(item.department || '').trim() || '未分组',
-      role: item.role === 'admin' ? 'admin' : 'user',
-      status: item.status === 'disabled' ? 'disabled' : 'active',
+      passwordHash: await hashPassword(password),
+      displayName,
+      department,
+      role,
+      status,
       createdAt: new Date().toISOString()
     };
-    users.push(newUser);
-    existingNames.add(username.toLowerCase());
-    created.push(sanitizeUser(newUser));
-  }
 
-  saveUsers(users);
-  return res.status(201).json({ createdCount: created.length, skippedCount: skipped.length, created, skipped });
+    try {
+      createUser(newUser);
+    } catch (err) {
+      if (String(err.code || '').startsWith('SQLITE_CONSTRAINT')) {
+        return res.status(409).json({ error: '账号已存在' });
+      }
+      throw err;
+    }
+    return res.status(201).json({ user: sanitizeUser(newUser) });
+  } catch (err) {
+    return sendAdminError(res, err);
+  }
+});
+
+// Batch import users from JSON array
+router.post('/api/admin/users/batch', async (req, res) => {
+  try {
+    const items = Array.isArray(req.body?.users) ? req.body.users : req.body;
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ error: '请提供非空的用户 JSON 数组' });
+    }
+
+    const existingNames = new Set(loadUsers().map((u) => u.username.toLowerCase()));
+    const candidates = [];
+    const skipped = [];
+
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      let username = String(item?.username || '').trim();
+      if (username.includes('@')) username = username.toLowerCase();
+      const password = String(item?.password || '123456');
+      if (!isValidUsername(username)) {
+        skipped.push({ index: i + 1, username, reason: '账号格式无效' });
+        continue;
+      }
+      if (password.length < 6 || password.length > 128) {
+        skipped.push({ index: i + 1, username, reason: '密码长度需为 6-128 位' });
+        continue;
+      }
+      if (existingNames.has(username.toLowerCase())) {
+        skipped.push({ index: i + 1, username, reason: '账号已存在' });
+        continue;
+      }
+      existingNames.add(username.toLowerCase());
+      candidates.push({ item, username, password });
+    }
+
+    // scrypt runs on the libuv thread pool, so hash all candidates in parallel
+    const hashes = await Promise.all(candidates.map((c) => hashPassword(c.password)));
+    const newUsers = candidates.map((c, idx) => ({
+      id: `usr_${crypto.randomUUID().slice(0, 8)}`,
+      username: c.username,
+      passwordHash: hashes[idx],
+      displayName: String(c.item.displayName || '').trim() || c.username,
+      department: String(c.item.department || '').trim() || '未分组',
+      role: c.item.role === 'admin' ? 'admin' : 'user',
+      status: c.item.status === 'disabled' ? 'disabled' : 'active',
+      createdAt: new Date().toISOString()
+    }));
+
+    if (newUsers.length > 0) {
+      createUsersBatch(newUsers);
+    }
+    return res.status(201).json({
+      createdCount: newUsers.length,
+      skippedCount: skipped.length,
+      created: newUsers.map(sanitizeUser),
+      skipped
+    });
+  } catch (err) {
+    return sendAdminError(res, err);
+  }
 });
 
 // Update user
-router.patch('/api/admin/users/:userId', (req, res) => {
-  const users = loadUsers();
-  const idx = users.findIndex((u) => u.id === req.params.userId);
-  if (idx === -1) {
-    return res.status(404).json({ error: '用户不存在' });
-  }
-
-  const target = users[idx];
-  const nextRole = req.body.role !== undefined ? (req.body.role === 'admin' ? 'admin' : 'user') : target.role;
-  const nextStatus = req.body.status !== undefined ? (req.body.status === 'disabled' ? 'disabled' : 'active') : target.status;
-
-  // Protect the last active admin
-  if (target.role === 'admin' && target.status === 'active' && (nextRole !== 'admin' || nextStatus !== 'active')) {
-    const otherActiveAdmins = users.filter((u) => u.id !== target.id && u.role === 'admin' && u.status === 'active');
-    if (otherActiveAdmins.length === 0) {
-      return res.status(400).json({ error: '不能禁用或降级最后一个可用管理员账号' });
+router.patch('/api/admin/users/:userId', async (req, res) => {
+  try {
+    const target = findUserById(req.params.userId);
+    if (!target) {
+      return res.status(404).json({ error: '用户不存在' });
     }
-  }
 
-  if (req.body.displayName !== undefined) {
-    target.displayName = String(req.body.displayName).trim() || target.username;
-  }
-  if (req.body.department !== undefined) {
-    target.department = String(req.body.department).trim() || '未分组';
-  }
-  if (req.body.password !== undefined && String(req.body.password).length > 0) {
-    const pwd = String(req.body.password);
-    if (pwd.length < 6) {
-      return res.status(400).json({ error: '新密码长度至少为 6 位' });
+    const nextRole = req.body.role !== undefined ? (req.body.role === 'admin' ? 'admin' : 'user') : target.role;
+    const nextStatus = req.body.status !== undefined ? (req.body.status === 'disabled' ? 'disabled' : 'active') : target.status;
+
+    // Protect the last active admin
+    if (target.role === 'admin' && target.status === 'active' && (nextRole !== 'admin' || nextStatus !== 'active')) {
+      if (countActiveAdminsExcluding(target.id) === 0) {
+        return res.status(400).json({ error: '不能禁用或降级最后一个可用管理员账号' });
+      }
     }
-    target.passwordHash = hashPassword(pwd);
-  }
-  target.role = nextRole;
-  target.status = nextStatus;
 
-  users[idx] = target;
-  saveUsers(users);
-  return res.json({ user: sanitizeUser(target) });
+    let revokeSessions = nextRole !== target.role || nextStatus !== target.status;
+
+    if (req.body.displayName !== undefined) {
+      target.displayName = String(req.body.displayName).trim() || target.username;
+    }
+    if (req.body.department !== undefined) {
+      target.department = String(req.body.department).trim() || '未分组';
+    }
+
+    const hasPasswordInput = Boolean(req.body.encryptedPassword) ||
+      (req.body.password !== undefined && String(req.body.password).length > 0);
+    if (hasPasswordInput) {
+      const pwd = extractPassword(req.body);
+      if (pwd.length < 6) {
+        return res.status(400).json({ error: '新密码长度至少为 6 位' });
+      }
+      target.passwordHash = await hashPassword(pwd);
+      revokeSessions = true;
+    }
+    target.role = nextRole;
+    target.status = nextStatus;
+
+    updateUser(target);
+    if (revokeSessions) {
+      destroyAllUserSessions(target.id);
+    }
+    return res.json({ user: sanitizeUser(target) });
+  } catch (err) {
+    return sendAdminError(res, err);
+  }
 });
 
 // Delete user
 router.delete('/api/admin/users/:userId', (req, res) => {
-  const users = loadUsers();
-  const target = users.find((u) => u.id === req.params.userId);
+  const target = findUserById(req.params.userId);
   if (!target) {
     return res.status(404).json({ error: '用户不存在' });
   }
   if (target.id === req.admin.id) {
     return res.status(400).json({ error: '不能删除当前登录的管理员账号' });
   }
-  if (target.role === 'admin' && target.status === 'active') {
-    const otherAdmins = users.filter((u) => u.id !== target.id && u.role === 'admin' && u.status === 'active');
-    if (otherAdmins.length === 0) {
-      return res.status(400).json({ error: '不能删除最后一个管理员账号' });
-    }
+  if (target.role === 'admin' && target.status === 'active' && countActiveAdminsExcluding(target.id) === 0) {
+    return res.status(400).json({ error: '不能删除最后一个管理员账号' });
   }
 
-  saveUsers(users.filter((u) => u.id !== target.id));
+  deleteUser(target.id);
   return res.json({ ok: true });
 });
 

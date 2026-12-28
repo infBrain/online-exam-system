@@ -17,3 +17,8 @@ data/sessions.json
 data/users.json
 data/exams.json
 !data/records/.gitkeep
+
+# SQLite database files
+data/*.db
+data/*.db-wal
+data/*.db-shm

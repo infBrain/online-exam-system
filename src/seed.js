@@ -1,8 +1,6 @@
-const fs = require('fs');
 const crypto = require('crypto');
-const { USERS_FILE, EXAMS_FILE } = require('./config');
-const { ensureDataDirs, saveUsers, saveExams } = require('./storage');
-const { hashPassword } = require('./auth');
+const { ensureDataDirs, initDatabase, countUsers, countExams, createUsersBatch, createExam } = require('./storage');
+const { hashPasswordSync: hashPassword } = require('./auth');
 
 function buildSeedUsers() {
   const now = new Date().toISOString();
@@ -302,11 +300,13 @@ function buildSeedExams() {
 
 function ensureSeedData() {
   ensureDataDirs();
-  if (!fs.existsSync(USERS_FILE)) {
-    saveUsers(buildSeedUsers());
+  initDatabase();
+  if (countUsers() === 0) {
+    createUsersBatch(buildSeedUsers());
   }
-  if (!fs.existsSync(EXAMS_FILE)) {
-    saveExams(buildSeedExams());
+  if (countExams() === 0) {
+    // createExam prepends each exam; insert in reverse to keep the original display order
+    buildSeedExams().reverse().forEach((exam) => createExam(exam));
   }
 }
 

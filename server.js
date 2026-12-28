@@ -1,8 +1,14 @@
+// scrypt password hashing runs on the libuv thread pool; enlarge it for login bursts (must be set before first use)
+if (!process.env.UV_THREADPOOL_SIZE) {
+  process.env.UV_THREADPOOL_SIZE = '8';
+}
+
 const path = require('path');
 const express = require('express');
 const { PORT } = require('./src/config');
-const { ensureDataDirs } = require('./src/storage');
+const { ensureDataDirs, closeDatabase } = require('./src/storage');
 const { ensureSeedData } = require('./src/seed');
+const { securityHeadersMiddleware, csrfOriginCheckMiddleware } = require('./src/security');
 const authRoutes = require('./src/routes/authRoutes');
 const examRoutes = require('./src/routes/examRoutes');
 const adminRoutes = require('./src/routes/adminRoutes');
@@ -13,6 +19,8 @@ function createApp() {
 
   const app = express();
   app.disable('x-powered-by');
+  app.use(securityHeadersMiddleware);
+  app.use(csrfOriginCheckMiddleware);
   app.use(express.json({ limit: '5mb' }));
   app.use(express.urlencoded({ extended: false }));
 
@@ -20,6 +28,12 @@ function createApp() {
   const echartsPath = path.join(__dirname, 'node_modules', 'echarts', 'dist', 'echarts.min.js');
   app.get('/vendor/echarts.min.js', (req, res) => {
     res.sendFile(echartsPath);
+  });
+
+  // node-forge: RSA-OAEP fallback for browsers without WebCrypto (e.g. plain-HTTP LAN access)
+  const forgePath = path.join(__dirname, 'node_modules', 'node-forge', 'dist', 'forge.min.js');
+  app.get('/vendor/forge.min.js', (req, res) => {
+    res.sendFile(forgePath);
   });
 
   // Static assets
@@ -62,11 +76,24 @@ function createApp() {
 
 if (require.main === module) {
   const app = createApp();
-  app.listen(PORT, () => {
+  const server = app.listen(PORT, () => {
     console.log(`在线答题系统已启动:`);
     console.log(`  考生前台: http://localhost:${PORT}`);
     console.log(`  管理后台: http://localhost:${PORT}/admin`);
   });
+
+  const shutdown = () => {
+    server.close(() => {
+      closeDatabase();
+      process.exit(0);
+    });
+    setTimeout(() => {
+      closeDatabase();
+      process.exit(0);
+    }, 5000).unref();
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
 }
 
-module.exports = { createApp };
+module.exports = { createApp, closeDatabase };

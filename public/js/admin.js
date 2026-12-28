@@ -1,5 +1,5 @@
 (function () {
-  const { escapeHtml, showToast, apiFetch, formatDateTime, formatDuration, typeLabel, formatAnswerText } = window.ExamUI;
+  const { escapeHtml, showToast, apiFetch, formatDateTime, formatDuration, typeLabel, formatAnswerText, encryptPassword, authPost } = window.ExamUI;
 
   const TAB_TITLES = {
     dashboard: '数据看板',
@@ -64,12 +64,11 @@
     const btn = document.getElementById('btn-admin-login');
     btn.disabled = true;
     try {
-      const data = await apiFetch('/api/admin/auth/login', {
-        method: 'POST',
-        body: {
-          username: document.getElementById('admin-username').value.trim(),
-          password: document.getElementById('admin-password').value
-        }
+      const adminUsername = document.getElementById('admin-username').value.trim();
+      const adminPassword = document.getElementById('admin-password').value;
+      const data = await authPost('/api/admin/auth/login', async () => {
+        const enc = await encryptPassword(adminPassword);
+        return { username: adminUsername, encryptedPassword: enc.encryptedPassword, keyId: enc.keyId };
       });
       state.admin = data.user;
       document.getElementById('admin-user-label').textContent = `${state.admin.displayName} (${state.admin.username})`;
@@ -632,15 +631,16 @@
     });
     document.getElementById('btn-create-user-confirm').addEventListener('click', async () => {
       try {
-        await apiFetch('/api/admin/users', {
-          method: 'POST',
-          body: {
-            username: document.getElementById('new-user-username').value.trim(),
-            password: document.getElementById('new-user-password').value,
-            displayName: document.getElementById('new-user-name').value.trim(),
-            department: document.getElementById('new-user-dept').value.trim(),
-            role: document.getElementById('new-user-role').value
-          }
+        const newUserPassword = document.getElementById('new-user-password').value;
+        const newUserBody = {
+          username: document.getElementById('new-user-username').value.trim(),
+          displayName: document.getElementById('new-user-name').value.trim(),
+          department: document.getElementById('new-user-dept').value.trim(),
+          role: document.getElementById('new-user-role').value
+        };
+        await authPost('/api/admin/users', async () => {
+          const enc = await encryptPassword(newUserPassword);
+          return { ...newUserBody, encryptedPassword: enc.encryptedPassword, keyId: enc.keyId };
         });
         closeModal();
         showToast('用户创建成功', 'success');
@@ -730,15 +730,21 @@
     });
     document.getElementById('btn-save-user-edit').addEventListener('click', async () => {
       try {
+        const resetPassword = document.getElementById('edit-user-password').value;
+        const editBody = {
+          displayName: document.getElementById('edit-user-name').value.trim(),
+          department: document.getElementById('edit-user-dept').value.trim(),
+          role: document.getElementById('edit-user-role').value,
+          status: document.getElementById('edit-user-status').value
+        };
+        if (resetPassword) {
+          const enc = await encryptPassword(resetPassword);
+          editBody.encryptedPassword = enc.encryptedPassword;
+          editBody.keyId = enc.keyId;
+        }
         await apiFetch(`/api/admin/users/${encodeURIComponent(u.id)}`, {
           method: 'PATCH',
-          body: {
-            displayName: document.getElementById('edit-user-name').value.trim(),
-            department: document.getElementById('edit-user-dept').value.trim(),
-            role: document.getElementById('edit-user-role').value,
-            status: document.getElementById('edit-user-status').value,
-            password: document.getElementById('edit-user-password').value
-          }
+          body: editBody
         });
         closeModal();
         showToast('用户信息已更新', 'success');

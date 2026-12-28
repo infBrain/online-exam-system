@@ -31,7 +31,7 @@
       <form id="form-login">
         <div class="form-group">
           <label class="form-label" for="login-username">账号</label>
-          <input id="login-username" class="form-input" type="text" placeholder="请输入考生账号" autocomplete="username" required>
+          <input id="login-username" class="form-input" type="text" placeholder="请输入注册邮箱或账号" autocomplete="username" required>
         </div>
         <div class="form-group">
           <label class="form-label" for="login-password">密码</label>
@@ -42,22 +42,30 @@
 
       <form id="form-register" class="hidden">
         <div class="form-group">
-          <label class="form-label" for="reg-username">账号</label>
-          <input id="reg-username" class="form-input" type="text" placeholder="3-32位字母/数字/下划线" autocomplete="username" required>
+          <label class="form-label" for="reg-username">邮箱账号</label>
+          <input id="reg-username" class="form-input" type="email" placeholder="请输入邮箱地址，例如：name@example.com" autocomplete="email" required>
         </div>
-        <div class="form-row">
-          <div class="form-group">
-            <label class="form-label" for="reg-display-name">姓名</label>
-            <input id="reg-display-name" class="form-input" type="text" placeholder="例如：王小明" required>
-          </div>
-          <div class="form-group">
-            <label class="form-label" for="reg-department">部门/班级</label>
-            <input id="reg-department" class="form-input" type="text" placeholder="例如：研发部">
-          </div>
+        <div class="form-group">
+          <label class="form-label" for="reg-username-confirm">确认邮箱账号</label>
+          <input id="reg-username-confirm" class="form-input" type="email" placeholder="请再次输入邮箱地址确认" autocomplete="off" required>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="reg-display-name">姓名</label>
+          <input id="reg-display-name" class="form-input" type="text" placeholder="例如：王小明" required>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="reg-department">部门</label>
+          <select id="reg-department" class="form-select" required>
+            <option value="科技云运行与技术发展部" selected>科技云运行与技术发展部</option>
+          </select>
         </div>
         <div class="form-group">
           <label class="form-label" for="reg-password">密码</label>
-          <input id="reg-password" class="form-input" type="password" placeholder="至少 6 位字符" autocomplete="new-password" required>
+          <input id="reg-password" class="form-input" type="password" placeholder="8-128 位，需同时包含字母和数字" autocomplete="new-password" required>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="reg-password-confirm">确认密码</label>
+          <input id="reg-password-confirm" class="form-input" type="password" placeholder="请再次输入密码确认" autocomplete="new-password" required>
         </div>
         <button type="submit" id="btn-register-submit" class="btn btn-primary btn-lg btn-block">注册并登录</button>
       </form>
