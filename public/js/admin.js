@@ -75,6 +75,10 @@
   function showAdminView(loggedIn) {
     document.getElementById('admin-login-view').classList.toggle('hidden', loggedIn);
     document.getElementById('admin-shell').classList.toggle('hidden', !loggedIn);
+    if (!loggedIn) {
+      const input = document.getElementById('admin-username');
+      if (input) input.focus();
+    }
   }
 
   function closeSidebar() {
@@ -1422,6 +1426,26 @@
   document.getElementById('admin-modal').addEventListener('click', (e) => {
     if (e.target.id === 'admin-modal' || e.target.closest('[data-modal-close]')) {
       closeModal();
+    }
+  });
+
+  // Enter key submits admin login form from anywhere on the login page
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+    const loginView = document.getElementById('admin-login-view');
+    if (!loginView || loginView.classList.contains('hidden')) return;
+    const target = e.target;
+    const tag = (target && target.tagName || '').toLowerCase();
+    if (tag === 'a' || (tag === 'button' && target.type !== 'submit')) return;
+    const form = document.getElementById('form-admin-login');
+    const submitBtn = document.getElementById('btn-admin-login');
+    if (form && submitBtn && !submitBtn.disabled) {
+      e.preventDefault();
+      if (typeof form.requestSubmit === 'function') {
+        form.requestSubmit(submitBtn);
+      } else {
+        submitBtn.click();
+      }
     }
   });
 

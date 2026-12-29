@@ -63,6 +63,8 @@
     document.getElementById('form-login').classList.toggle('hidden', !isLogin);
     document.getElementById('form-register').classList.toggle('hidden', isLogin);
     hideAuthError();
+    const firstInput = document.getElementById(isLogin ? 'login-username' : 'reg-username');
+    if (firstInput) firstInput.focus();
   }
 
   function showAuthError(msg) {
@@ -928,8 +930,31 @@
     });
   });
 
-  // Keyboard shortcuts during exam
+  // Keyboard shortcuts: Enter submits active login/register form; exam shortcuts during exam
   document.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+      const authView = document.getElementById('view-auth');
+      if (authView && !authView.classList.contains('hidden')) {
+        const target = e.target;
+        const tag = (target && target.tagName || '').toLowerCase();
+        // Let links and non-submit buttons (e.g. tab switch, password eye toggle) keep their native Enter action
+        if (tag === 'a' || (tag === 'button' && target.type !== 'submit')) return;
+        const loginForm = document.getElementById('form-login');
+        const regForm = document.getElementById('form-register');
+        const activeForm = !loginForm.classList.contains('hidden') ? loginForm : regForm;
+        const submitBtn = activeForm.querySelector('button[type="submit"]');
+        if (submitBtn && !submitBtn.disabled) {
+          e.preventDefault();
+          if (typeof activeForm.requestSubmit === 'function') {
+            activeForm.requestSubmit(submitBtn);
+          } else {
+            submitBtn.click();
+          }
+        }
+        return;
+      }
+    }
+
     if (!state.activeExam) return;
     if (document.getElementById('view-exam').classList.contains('hidden')) return;
     if (!document.getElementById('submit-modal').classList.contains('hidden')) return;
