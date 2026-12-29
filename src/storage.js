@@ -748,19 +748,22 @@ function resetUserExamAttempts(userId, { examIds = null, resetBy = 'admin' } = {
     ON CONFLICT(user_id, exam_id) DO UPDATE SET reset_at = excluded.reset_at, reset_by = excluded.reset_by`);
   const delDraftOne = d.prepare('DELETE FROM drafts WHERE user_id = ? AND exam_id = ?');
   const delDraftAll = d.prepare('DELETE FROM drafts WHERE user_id = ?');
+  const delRecOne = d.prepare('DELETE FROM records WHERE user_id = ? AND exam_id = ?');
+  const delRecAll = d.prepare('DELETE FROM records WHERE user_id = ?');
 
   return d.transaction(() => {
     let targetExamIds;
     let clearedDrafts = 0;
+    let clearedRecords = 0;
 
     if (Array.isArray(examIds) && examIds.length > 0) {
       targetExamIds = [...new Set(examIds.map(String))];
       for (const eid of targetExamIds) {
+        clearedRecords += delRecOne.run(uid, eid).changes;
         clearedDrafts += delDraftOne.run(uid, eid).changes;
         upsertReset.run(uid, eid, resetAt, String(resetBy || 'admin'));
       }
     } else {
-      // Reset all exams (both current catalog exams and any exam in existing drafts/records)
       const allExamIds = new Set(d.prepare('SELECT id FROM exams').all().map((r) => r.id));
       for (const r of d.prepare('SELECT DISTINCT exam_id FROM records WHERE user_id = ?').all(uid)) {
         allExamIds.add(r.exam_id);
@@ -769,13 +772,14 @@ function resetUserExamAttempts(userId, { examIds = null, resetBy = 'admin' } = {
         allExamIds.add(r.exam_id);
       }
       targetExamIds = [...allExamIds];
+      clearedRecords = delRecAll.run(uid).changes;
       clearedDrafts = delDraftAll.run(uid).changes;
       for (const eid of targetExamIds) {
         upsertReset.run(uid, eid, resetAt, String(resetBy || 'admin'));
       }
     }
 
-    return { resetAt, clearedDrafts, examCount: targetExamIds.length };
+    return { resetAt, clearedRecords, clearedDrafts, examCount: targetExamIds.length };
   })();
 }
 

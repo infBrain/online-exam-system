@@ -682,7 +682,7 @@ router.post('/api/admin/users/:userId/reset-attempts', (req, res) => {
     username: target.username,
     userId: target.id,
     ip: String(req.socket?.remoteAddress || req.ip || 'unknown'),
-    detail: `by=${req.admin.username},exam=${rawExamId || 'all'},clearedDrafts=${result.clearedDrafts}`
+    detail: `by=${req.admin.username},exam=${rawExamId || 'all'},clearedRecords=${result.clearedRecords},clearedDrafts=${result.clearedDrafts}`
   });
 
   return res.json({

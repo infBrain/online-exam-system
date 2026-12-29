@@ -815,9 +815,9 @@
       const u = data.user;
       const exams = data.exams || [];
 
-      const examOptionsHtml = `<option value="all">全部试卷（重置全部次数并清除全部未交卷草稿）</option>` +
+      const examOptionsHtml = `<option value="all">全部试卷（清空全部答题记录与草稿，彻底恢复未作答）</option>` +
         exams.map((e) => {
-          const limitText = e.maxAttempts > 0 ? `已用 ${e.usedAttempts}/${e.maxAttempts} 次` : `已用 ${e.usedAttempts} 次 · 不限`;
+          const limitText = e.maxAttempts > 0 ? `已考 ${e.usedAttempts}/${e.maxAttempts} 次` : `已考 ${e.usedAttempts} 次 · 不限`;
           const draftTag = e.hasDraft ? ' · 答题中' : '';
           return `<option value="${escapeHtml(e.examId)}">${escapeHtml(e.examTitle)}（${limitText}${draftTag}）</option>`;
         }).join('');
@@ -828,7 +828,7 @@
           <tr>
             <td style="font-weight:500;">${escapeHtml(e.examTitle)}</td>
             <td class="tabular">${e.maxAttempts > 0 ? `${e.usedAttempts} / ${e.maxAttempts} 次` : `${e.usedAttempts} 次（不限）`}</td>
-            <td>${e.hasDraft ? '<span class="badge badge-warning">答题中</span>' : (e.maxAttempts > 0 && e.usedAttempts >= e.maxAttempts ? '<span class="badge badge-danger">已达上限</span>' : '<span class="badge badge-success">可作答</span>')}</td>
+            <td>${e.hasDraft ? '<span class="badge badge-warning">答题中</span>' : (e.maxAttempts > 0 && e.usedAttempts >= e.maxAttempts ? '<span class="badge badge-danger">已达上限</span>' : (e.usedAttempts === 0 ? '<span class="badge badge-neutral">未作答</span>' : '<span class="badge badge-success">可继续作答</span>'))}</td>
             <td class="tabular" style="font-size:12px;color:var(--text-muted);">${e.resetAt ? escapeHtml(formatDateTime(e.resetAt)) : '-'}</td>
           </tr>
         `).join('');
@@ -843,14 +843,14 @@
           <div class="form-group">
             <label class="form-label" for="reset-attempts-exam">选择需要重置的试卷</label>
             <select id="reset-attempts-exam" class="form-select">${examOptionsHtml}</select>
-            <span class="form-hint">重置后该用户可重新获得完整作答次数；若该用户存在未交卷草稿，将一并清除并取消旧的自动收卷定时器（历史成绩仍保留）。</span>
+            <span class="form-hint">重置后将彻底清除该用户对应试卷的历史答题记录、未交卷草稿及自动收卷定时器，使前台、看板与 Excel 报表均恢复为「未作答」状态并重新拥有完整作答次数。</span>
           </div>
           <div class="table-wrap" style="border:1px solid var(--border-color);border-radius:var(--radius-sm);">
             <table class="data-table" style="min-width:0;">
               <thead>
                 <tr>
                   <th>试卷</th>
-                  <th>本轮已用 / 上限</th>
+                  <th>已考 / 上限</th>
                   <th>状态</th>
                   <th>上次重置</th>
                 </tr>
@@ -861,21 +861,25 @@
         `,
         footerHtml: `
           <button type="button" class="btn btn-secondary" data-modal-close="1">取消</button>
-          <button type="button" class="btn btn-primary" id="btn-confirm-reset-attempts">确认重置</button>
+          <button type="button" class="btn btn-danger" id="btn-confirm-reset-attempts">确认彻底重置</button>
         `,
         large: true
       });
 
       document.getElementById('btn-confirm-reset-attempts').addEventListener('click', async () => {
-        const examId = document.getElementById('reset-attempts-exam').value || 'all';
+        const examSelect = document.getElementById('reset-attempts-exam');
+        const examId = examSelect.value || 'all';
+        const scopeLabel = examId === 'all' ? '全部试卷' : examSelect.options[examSelect.selectedIndex].text;
+        if (!window.confirm(`确认将「${u.displayName || u.username}」在「${scopeLabel}」的答题记录与进度彻底重置为未作答吗？此操作不可恢复。`)) {
+          return;
+        }
         try {
           const res = await apiFetch(`/api/admin/users/${encodeURIComponent(u.id)}/reset-attempts`, {
             method: 'POST',
             body: { examId }
           });
           closeModal();
-          const draftTip = res.clearedDrafts > 0 ? `，已清除 ${res.clearedDrafts} 份进行中草稿与定时记录` : '';
-          showToast(`已重置 ${u.displayName || u.username} 的答题次数${draftTip}`, 'success');
+          showToast(`已重置为未作答（清除 ${res.clearedRecords} 条成绩记录、${res.clearedDrafts} 份草稿）`, 'success');
           loadUsers();
         } catch (err) {
           const el = document.getElementById('modal-form-error');

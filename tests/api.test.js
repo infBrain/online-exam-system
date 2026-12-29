@@ -945,13 +945,14 @@ test('Exam maxAttempts limit, admin reset attempts, and active draft/timer clean
   assert.equal(examInfoBefore.usedAttempts, 2);
   assert.equal(examInfoBefore.remainingAttempts, 0);
 
-  // Admin resets attempts for this exam -> candidate regains 2/2 attempts (historical records preserved)
+  // Admin resets attempts for this exam -> completely resets user back to unattempted (records cleared)
   const reset1 = await reqJson(`/api/admin/users/${userId}/reset-attempts`, {
     method: 'POST',
     cookie: adminCookie,
     body: { examId }
   });
   assert.equal(reset1.status, 200);
+  assert.equal(reset1.data.clearedRecords, 2);
   assert.equal(reset1.data.clearedDrafts, 0);
 
   const listAfterReset = await reqJson('/api/exam/exams', { cookie: userCookie });
@@ -959,7 +960,12 @@ test('Exam maxAttempts limit, admin reset attempts, and active draft/timer clean
   assert.equal(card.usedAttempts, 0);
   assert.equal(card.remainingAttempts, 2);
   assert.equal(card.canStart, true);
-  assert.equal(card.attemptCount, 2, 'Historical records remain intact');
+  assert.equal(card.attemptCount, 0, 'Reset must completely clear previous records back to unattempted');
+  assert.equal(card.bestScore, null);
+  assert.equal(card.latestRecordId, null);
+
+  const histAfterReset = await reqJson('/api/exam/records', { cookie: userCookie });
+  assert.equal(histAfterReset.data.records.filter((r) => r.examId === examId).length, 0);
 
   // Mid-exam reset: arm auto-submit scheduler, start exam, then admin resets mid-exam
   const stopScheduler = startAutoSubmitScheduler({ graceMs: 0 });
