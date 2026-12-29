@@ -27,13 +27,18 @@ const {
   deleteExam,
   deleteExamsBatch,
   listAllRecords,
+  listUserRecords,
+  listUserDrafts,
+  listUserExamResets,
+  resetUserExamAttempts,
   findRecordById,
   deleteRecordById,
-  deleteRecordsBatch
+  deleteRecordsBatch,
+  logSecurityEvent
 } = require('../storage');
 const { validateAndNormalizeExamPayload } = require('../grader');
 const { generateScoreExcel } = require('../excelExporter');
-const { sweepExpiredDrafts } = require('../autoSubmit');
+const { sweepExpiredDrafts, scheduleNextAutoSubmit } = require('../autoSubmit');
 
 const router = express.Router();
 const upload = multer({
@@ -218,6 +223,7 @@ router.get('/api/admin/exams', (req, res) => {
       durationMinutes: exam.durationMinutes,
       totalScore: exam.totalScore,
       passingScore: exam.passingScore,
+      maxAttempts: Number(exam.maxAttempts) || 0,
       allowRetake: exam.allowRetake,
       enabled: exam.enabled,
       questionCount: exam.questionCount,
@@ -299,8 +305,20 @@ router.patch('/api/admin/exams/:examId', (req, res) => {
     }
     exam.passingScore = Number(p.toFixed(2));
   }
-  if (req.body.allowRetake !== undefined) {
+  if (req.body.maxAttempts !== undefined) {
+    const m = Number(req.body.maxAttempts);
+    if (!Number.isFinite(m) || m < 0 || m > 999) {
+      return res.status(400).json({ error: '最多作答次数须为 0-999 的整数（0 表示不限次数）' });
+    }
+    exam.maxAttempts = Math.round(m);
+    exam.allowRetake = exam.maxAttempts !== 1;
+  } else if (req.body.allowRetake !== undefined) {
     exam.allowRetake = Boolean(req.body.allowRetake);
+    if (!exam.allowRetake) {
+      exam.maxAttempts = 1;
+    } else if (Number(exam.maxAttempts) === 1) {
+      exam.maxAttempts = 0;
+    }
   }
   if (req.body.enabled !== undefined) {
     exam.enabled = Boolean(req.body.enabled);
@@ -590,7 +608,89 @@ router.post('/api/admin/users/batch-delete', (req, res) => {
   }
 
   const deletedCount = deleteUsersBatch(deletableIds);
+  scheduleNextAutoSubmit();
   return res.json({ ok: true, deletedCount, skippedCount: skipped.length, skipped });
+});
+
+// Get per-exam attempt counts & draft status for a specific user
+router.get('/api/admin/users/:userId/attempts', async (req, res) => {
+  const target = findUserById(req.params.userId);
+  if (!target) {
+    return res.status(404).json({ error: '用户不存在' });
+  }
+  await sweepExpiredDrafts({ graceMs: 0, userId: target.id });
+
+  const exams = loadExamSummaries();
+  const records = listUserRecords(target.id);
+  const drafts = listUserDrafts(target.id);
+  const draftMap = new Map(drafts.map((d) => [d.examId, d]));
+  const resetMap = listUserExamResets(target.id);
+
+  const items = exams.map((exam) => {
+    const examRecs = records.filter((r) => r.examId === exam.id);
+    const resetAt = resetMap.get(exam.id) || null;
+    const usedAttempts = resetAt
+      ? examRecs.filter((r) => r.submittedAt > resetAt).length
+      : examRecs.length;
+    const maxAttempts = Number(exam.maxAttempts) || 0;
+    const draft = draftMap.get(exam.id) || null;
+    return {
+      examId: exam.id,
+      examTitle: exam.title,
+      maxAttempts,
+      usedAttempts,
+      totalAttempts: examRecs.length,
+      remainingAttempts: maxAttempts > 0 ? Math.max(0, maxAttempts - usedAttempts) : null,
+      hasDraft: Boolean(draft),
+      draftExpiresAt: draft ? draft.expiresAt : null,
+      resetAt
+    };
+  });
+
+  return res.json({
+    user: sanitizeUser(target),
+    exams: items
+  });
+});
+
+// Reset a user's exam attempts (for one exam or all exams) and clear active drafts/timers
+router.post('/api/admin/users/:userId/reset-attempts', (req, res) => {
+  const target = findUserById(req.params.userId);
+  if (!target) {
+    return res.status(404).json({ error: '用户不存在' });
+  }
+
+  const rawExamId = String(req.body?.examId || 'all').trim();
+  let examIds = null;
+  if (rawExamId && rawExamId !== 'all') {
+    const exam = findExamById(rawExamId);
+    if (!exam) {
+      return res.status(404).json({ error: '试卷不存在' });
+    }
+    examIds = [exam.id];
+  }
+
+  const result = resetUserExamAttempts(target.id, {
+    examIds,
+    resetBy: req.admin.username
+  });
+  // Immediately cancel or reschedule the server-side auto-submit timer so cleared drafts never fire
+  scheduleNextAutoSubmit();
+
+  logSecurityEvent({
+    eventType: 'reset_attempts',
+    username: target.username,
+    userId: target.id,
+    ip: String(req.socket?.remoteAddress || req.ip || 'unknown'),
+    detail: `by=${req.admin.username},exam=${rawExamId || 'all'},clearedDrafts=${result.clearedDrafts}`
+  });
+
+  return res.json({
+    ok: true,
+    userId: target.id,
+    examId: rawExamId || 'all',
+    ...result
+  });
 });
 
 // Delete user
@@ -607,6 +707,7 @@ router.delete('/api/admin/users/:userId', (req, res) => {
   }
 
   deleteUser(target.id);
+  scheduleNextAutoSubmit();
   return res.json({ ok: true });
 });
 

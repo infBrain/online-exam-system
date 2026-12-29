@@ -4,6 +4,7 @@ const {
   findUserById,
   findExamById,
   listUserRecords,
+  getUserExamResetAt,
   saveDraft,
   getEarliestDraftExpiry,
   claimExpiredDrafts,
@@ -61,9 +62,13 @@ async function finalizeExpiredDraft(draft) {
   const exam = findExamById(draft.examId);
   if (!user || !exam) return null;
 
-  if (!exam.allowRetake) {
-    const existing = listUserRecords(user.id).filter((r) => r.examId === exam.id);
-    if (existing.length > 0) return null;
+  const maxAttempts = Number(exam.maxAttempts) || 0;
+  if (maxAttempts > 0) {
+    const resetAt = getUserExamResetAt(user.id, exam.id);
+    const usedAttempts = listUserRecords(user.id).filter(
+      (r) => r.examId === exam.id && (!resetAt || r.submittedAt > resetAt)
+    ).length;
+    if (usedAttempts >= maxAttempts) return null;
   }
 
   try {

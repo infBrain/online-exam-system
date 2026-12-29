@@ -864,3 +864,163 @@ test('Admin batch delete: exams, users (with self-admin protection), and records
   assert.equal(delRecs.data.deletedCount, 2);
   assert.equal((await reqJson(`/api/admin/records/${recIds[0]}`, { cookie: adminCookie })).status, 404);
 });
+
+test('Exam maxAttempts limit, admin reset attempts, and active draft/timer cleanup without conflict', async () => {
+  const { startAutoSubmitScheduler, hasScheduledTimer } = require('../src/autoSubmit');
+  const adminLogin = await reqJson('/api/admin/auth/login', {
+    method: 'POST',
+    body: { username: 'admin', password: 'admin123' }
+  });
+  assert.equal(adminLogin.status, 200);
+  const adminCookie = adminLogin.cookie;
+
+  // Create a dedicated exam with maxAttempts = 2
+  const examRes = await reqJson('/api/admin/exams/upload', {
+    method: 'POST',
+    cookie: adminCookie,
+    body: {
+      title: '限次作答测试卷',
+      durationMinutes: 10,
+      passingScore: 10,
+      maxAttempts: 2,
+      questions: [{ id: 'lim-q1', type: 'judge', stem: '测试判断题', answer: 'A', score: 10 }]
+    }
+  });
+  assert.equal(examRes.status, 201);
+  const examId = examRes.data.exam.id;
+  assert.equal(examRes.data.exam.maxAttempts, 2);
+
+  // Also verify PATCH can update maxAttempts
+  const patchLim = await reqJson(`/api/admin/exams/${examId}`, {
+    method: 'PATCH',
+    cookie: adminCookie,
+    body: { maxAttempts: 2 }
+  });
+  assert.equal(patchLim.status, 200);
+  assert.equal(patchLim.data.exam.maxAttempts, 2);
+
+  // Register dedicated candidate
+  const email = 'limit.user@cstcloud.cn';
+  const reg = await reqJson('/api/auth/register', {
+    method: 'POST',
+    body: {
+      username: email,
+      confirmUsername: email,
+      displayName: '限次考生',
+      department: '科技云运行与技术发展部',
+      password: 'password123',
+      confirmPassword: 'password123'
+    }
+  });
+  assert.equal(reg.status, 201);
+  const userCookie = reg.cookie;
+  const userId = reg.data.user.id;
+
+  // Attempt 1 & 2 succeed
+  for (let i = 1; i <= 2; i++) {
+    const st = await reqJson(`/api/exam/exams/${examId}/start`, { method: 'POST', cookie: userCookie });
+    assert.equal(st.status, 200);
+    const sub = await reqJson(`/api/exam/exams/${examId}/submit`, {
+      method: 'POST',
+      cookie: userCookie,
+      body: { answers: { 'lim-q1': 'B' }, startedAt: st.data.draft.startedAt }
+    });
+    assert.equal(sub.status, 201);
+  }
+
+  // Attempt 3 is blocked (403)
+  const blockedStart = await reqJson(`/api/exam/exams/${examId}/start`, { method: 'POST', cookie: userCookie });
+  assert.equal(blockedStart.status, 403);
+  const blockedSubmit = await reqJson(`/api/exam/exams/${examId}/submit`, {
+    method: 'POST',
+    cookie: userCookie,
+    body: { answers: { 'lim-q1': 'A' } }
+  });
+  assert.equal(blockedSubmit.status, 403);
+
+  // Admin inspects attempts -> 2/2 used
+  const infoBefore = await reqJson(`/api/admin/users/${userId}/attempts`, { cookie: adminCookie });
+  assert.equal(infoBefore.status, 200);
+  const examInfoBefore = infoBefore.data.exams.find((e) => e.examId === examId);
+  assert.equal(examInfoBefore.usedAttempts, 2);
+  assert.equal(examInfoBefore.remainingAttempts, 0);
+
+  // Admin resets attempts for this exam -> candidate regains 2/2 attempts (historical records preserved)
+  const reset1 = await reqJson(`/api/admin/users/${userId}/reset-attempts`, {
+    method: 'POST',
+    cookie: adminCookie,
+    body: { examId }
+  });
+  assert.equal(reset1.status, 200);
+  assert.equal(reset1.data.clearedDrafts, 0);
+
+  const listAfterReset = await reqJson('/api/exam/exams', { cookie: userCookie });
+  const card = listAfterReset.data.exams.find((e) => e.id === examId);
+  assert.equal(card.usedAttempts, 0);
+  assert.equal(card.remainingAttempts, 2);
+  assert.equal(card.canStart, true);
+  assert.equal(card.attemptCount, 2, 'Historical records remain intact');
+
+  // Mid-exam reset: arm auto-submit scheduler, start exam, then admin resets mid-exam
+  const stopScheduler = startAutoSubmitScheduler({ graceMs: 0 });
+  try {
+    await new Promise((r) => setTimeout(r, 20));
+    const stMid = await reqJson(`/api/exam/exams/${examId}/start`, { method: 'POST', cookie: userCookie });
+    assert.equal(stMid.status, 200);
+    const oldStartedAt = stMid.data.draft.startedAt;
+    assert.equal(hasScheduledTimer(), true, 'Active draft should arm the auto-submit timer');
+
+    const saveDraftRes = await reqJson(`/api/exam/exams/${examId}/draft`, {
+      method: 'PUT',
+      cookie: userCookie,
+      body: { answers: { 'lim-q1': 'A' }, flagged: [], currentIndex: 0, startedAt: oldStartedAt }
+    });
+    assert.equal(saveDraftRes.status, 200);
+
+    // Admin resets while user has an unfinished draft
+    const resetMid = await reqJson(`/api/admin/users/${userId}/reset-attempts`, {
+      method: 'POST',
+      cookie: adminCookie,
+      body: { examId }
+    });
+    assert.equal(resetMid.status, 200);
+    assert.equal(resetMid.data.clearedDrafts, 1);
+    assert.equal(hasScheduledTimer(), false, 'Auto-submit timer must be disarmed immediately after mid-exam reset');
+
+    // Stale open tab trying to save draft or submit old attempt is rejected cleanly (409 sessionReset)
+    const staleDraft = await reqJson(`/api/exam/exams/${examId}/draft`, {
+      method: 'PUT',
+      cookie: userCookie,
+      body: { answers: { 'lim-q1': 'A' }, flagged: [], currentIndex: 0, startedAt: oldStartedAt }
+    });
+    assert.equal(staleDraft.status, 409);
+    assert.equal(staleDraft.data.sessionReset, true);
+    assert.equal(hasScheduledTimer(), false, 'Rejected stale draft must NOT recreate draft or re-arm timer');
+
+    const staleTimeout = await reqJson(`/api/exam/exams/${examId}/submit`, {
+      method: 'POST',
+      cookie: userCookie,
+      body: { answers: { 'lim-q1': 'A' }, submitReason: 'timeout', startedAt: oldStartedAt }
+    });
+    assert.equal(staleTimeout.status, 409);
+    assert.equal(staleTimeout.data.sessionReset, true);
+
+    // Candidate starts fresh and submits cleanly (consuming 1 of 2 reset attempts)
+    const freshStart = await reqJson(`/api/exam/exams/${examId}/start`, { method: 'POST', cookie: userCookie });
+    assert.equal(freshStart.status, 200);
+    const freshSubmit = await reqJson(`/api/exam/exams/${examId}/submit`, {
+      method: 'POST',
+      cookie: userCookie,
+      body: { answers: { 'lim-q1': 'A' }, startedAt: freshStart.data.draft.startedAt }
+    });
+    assert.equal(freshSubmit.status, 201);
+    assert.equal(freshSubmit.data.record.score, 10);
+
+    const listFinal = await reqJson('/api/exam/exams', { cookie: userCookie });
+    const cardFinal = listFinal.data.exams.find((e) => e.id === examId);
+    assert.equal(cardFinal.usedAttempts, 1);
+    assert.equal(cardFinal.remainingAttempts, 1);
+  } finally {
+    stopScheduler();
+  }
+});

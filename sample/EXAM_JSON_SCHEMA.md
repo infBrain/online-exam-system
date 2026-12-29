@@ -15,7 +15,8 @@
 | `description` | `string` | 否 | `""` | 试卷简介/考试说明，显示在考生大厅的试卷卡片上。 |
 | `durationMinutes` | `number` | 否 | `30` | 考试时长（单位：分钟），必须是 `1` ~ `300` 之间的数字（自动四舍五入为整数）。 |
 | `passingScore` | `number` | 否 | 总分的 60% | 及格分数线，支持最多 2 位小数，须满足 `0 <= passingScore <= 试卷总分`。 |
-| `allowRetake` | `boolean` | 否 | `true` | 是否允许考生重复作答。设为 `false` 时，每位考生仅可提交一次。 |
+| `maxAttempts` | `number` | 否 | `0` | 每人最多可作答次数（`0` ~ `999`）；`0` 表示不限次数，`1` 表示仅限 1 次，`3` 表示最多作答 3 次。 |
+| `allowRetake` | `boolean` | 否 | `true` | 兼容旧字段：未填写 `maxAttempts` 时生效；设为 `false` 等价于 `maxAttempts: 1`。 |
 | `enabled` | `boolean` | 否 | `true` | 导入后是否立即发布给考生。设为 `false` 时处于「已停用」状态，考生端不可见，可后续在后台开启。 |
 | `questions` | `Array<Question>` | **是** | — | 题目列表，必须是非空数组（至少包含 1 道题）。 |
 

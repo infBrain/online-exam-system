@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS exams (
   duration_minutes INTEGER NOT NULL,
   total_score REAL NOT NULL,
   passing_score REAL NOT NULL,
+  max_attempts INTEGER NOT NULL DEFAULT 0,
   allow_retake INTEGER NOT NULL DEFAULT 1,
   enabled INTEGER NOT NULL DEFAULT 1,
   question_count INTEGER NOT NULL DEFAULT 0,
@@ -90,6 +91,15 @@ CREATE TABLE IF NOT EXISTS records (
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS user_exam_resets (
+  user_id TEXT NOT NULL,
+  exam_id TEXT NOT NULL,
+  reset_at TEXT NOT NULL,
+  reset_by TEXT,
+  PRIMARY KEY (user_id, exam_id),
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS login_attempts (
   key TEXT PRIMARY KEY,
   fail_count INTEGER NOT NULL DEFAULT 0,
@@ -132,9 +142,9 @@ const INSERT_USER_SQL = `INSERT INTO users
   VALUES (@id, @username, @usernameLower, @passwordHash, @displayName, @department, @role, @status, @createdAt, @updatedAt)`;
 
 const INSERT_EXAM_SQL = `INSERT INTO exams
-  (id, title, description, duration_minutes, total_score, passing_score, allow_retake, enabled,
+  (id, title, description, duration_minutes, total_score, passing_score, max_attempts, allow_retake, enabled,
    question_count, questions_json, created_at, updated_at, sort_order)
-  VALUES (@id, @title, @description, @durationMinutes, @totalScore, @passingScore, @allowRetake, @enabled,
+  VALUES (@id, @title, @description, @durationMinutes, @totalScore, @passingScore, @maxAttempts, @allowRetake, @enabled,
    @questionCount, @questionsJson, @createdAt, @updatedAt, @sortOrder)`;
 
 const UPSERT_DRAFT_SQL = `INSERT INTO drafts
@@ -161,7 +171,7 @@ const RECORD_SUMMARY_COLS = `record_id, user_id, username, display_name, departm
   flagged_count, accuracy, duration_seconds, submit_reason, started_at, submitted_at`;
 
 const EXAM_SUMMARY_COLS = `id, title, description, duration_minutes, total_score, passing_score,
-  allow_retake, enabled, question_count, created_at, updated_at`;
+  max_attempts, allow_retake, enabled, question_count, created_at, updated_at`;
 
 function getTableColumns(d, tableName) {
   return new Set(d.prepare(`PRAGMA table_info(${tableName})`).all().map((c) => c.name));
@@ -191,6 +201,12 @@ function migrateSchemaIfNeeded(d) {
         upd.run(count, r.id);
       }
     })();
+  }
+
+  // 2b. Add exams.max_attempts if upgrading from an older schema
+  if (!examCols.has('max_attempts')) {
+    d.exec('ALTER TABLE exams ADD COLUMN max_attempts INTEGER NOT NULL DEFAULT 0');
+    d.exec('UPDATE exams SET max_attempts = CASE WHEN allow_retake = 0 THEN 1 ELSE 0 END');
   }
 
   // 3. Normalize records table: split payload_json -> details_json / answers_json / flagged_json & drop saved_file
@@ -325,6 +341,7 @@ function rowToExamSummary(r) {
     durationMinutes: r.duration_minutes,
     totalScore: r.total_score,
     passingScore: r.passing_score,
+    maxAttempts: Number(r.max_attempts) || 0,
     allowRetake: Boolean(r.allow_retake),
     enabled: Boolean(r.enabled),
     questionCount: r.question_count,
@@ -413,6 +430,9 @@ function userParams(u) {
 function examParams(exam, sortOrder) {
   const questions = Array.isArray(exam.questions) ? exam.questions : [];
   const now = new Date().toISOString();
+  const maxAttempts = exam.maxAttempts !== undefined
+    ? Math.max(0, Math.round(Number(exam.maxAttempts) || 0))
+    : (exam.allowRetake === false ? 1 : 0);
   return {
     id: exam.id,
     title: exam.title,
@@ -420,7 +440,8 @@ function examParams(exam, sortOrder) {
     durationMinutes: exam.durationMinutes,
     totalScore: exam.totalScore,
     passingScore: exam.passingScore,
-    allowRetake: exam.allowRetake ? 1 : 0,
+    maxAttempts,
+    allowRetake: maxAttempts !== 1 ? 1 : 0,
     enabled: exam.enabled ? 1 : 0,
     questionCount: questions.length,
     questionsJson: JSON.stringify(questions),
@@ -546,6 +567,7 @@ function deleteUser(userId) {
   return d.transaction((id) => {
     d.prepare('DELETE FROM records WHERE user_id = ?').run(id);
     d.prepare('DELETE FROM drafts WHERE user_id = ?').run(id);
+    d.prepare('DELETE FROM user_exam_resets WHERE user_id = ?').run(id);
     d.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
     return d.prepare('DELETE FROM users WHERE id = ?').run(id).changes > 0;
   })(String(userId));
@@ -555,6 +577,7 @@ function deleteUsersBatch(userIds) {
   const d = getDb();
   const delRecords = d.prepare('DELETE FROM records WHERE user_id = ?');
   const delDrafts = d.prepare('DELETE FROM drafts WHERE user_id = ?');
+  const delResets = d.prepare('DELETE FROM user_exam_resets WHERE user_id = ?');
   const delSessions = d.prepare('DELETE FROM sessions WHERE user_id = ?');
   const delUser = d.prepare('DELETE FROM users WHERE id = ?');
   return d.transaction((ids) => {
@@ -563,6 +586,7 @@ function deleteUsersBatch(userIds) {
       const id = String(rawId);
       delRecords.run(id);
       delDrafts.run(id);
+      delResets.run(id);
       delSessions.run(id);
       deleted += delUser.run(id).changes;
     }
@@ -613,7 +637,8 @@ function updateExam(exam) {
   const { sortOrder, ...rest } = examParams(exam, 0);
   getDb()
     .prepare(`UPDATE exams SET title = @title, description = @description, duration_minutes = @durationMinutes,
-      total_score = @totalScore, passing_score = @passingScore, allow_retake = @allowRetake, enabled = @enabled,
+      total_score = @totalScore, passing_score = @passingScore, max_attempts = @maxAttempts,
+      allow_retake = @allowRetake, enabled = @enabled,
       question_count = @questionCount, questions_json = @questionsJson, updated_at = @updatedAt WHERE id = @id`)
     .run(rest);
 }
@@ -689,6 +714,69 @@ function listUserDraftExamIds(userId) {
     .prepare('SELECT exam_id FROM drafts WHERE user_id = ?')
     .all(String(userId))
     .map((r) => r.exam_id);
+}
+
+function listUserDrafts(userId) {
+  return getDb()
+    .prepare('SELECT * FROM drafts WHERE user_id = ?')
+    .all(String(userId))
+    .map(rowToDraft);
+}
+
+function getUserExamResetAt(userId, examId) {
+  const r = getDb()
+    .prepare('SELECT reset_at FROM user_exam_resets WHERE user_id = ? AND exam_id = ?')
+    .get(String(userId), String(examId));
+  return r ? r.reset_at : null;
+}
+
+function listUserExamResets(userId) {
+  const rows = getDb()
+    .prepare('SELECT exam_id, reset_at FROM user_exam_resets WHERE user_id = ?')
+    .all(String(userId));
+  const map = new Map();
+  for (const r of rows) map.set(r.exam_id, r.reset_at);
+  return map;
+}
+
+function resetUserExamAttempts(userId, { examIds = null, resetBy = 'admin' } = {}) {
+  const d = getDb();
+  const uid = String(userId);
+  const resetAt = new Date().toISOString();
+  const upsertReset = d.prepare(`INSERT INTO user_exam_resets (user_id, exam_id, reset_at, reset_by)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(user_id, exam_id) DO UPDATE SET reset_at = excluded.reset_at, reset_by = excluded.reset_by`);
+  const delDraftOne = d.prepare('DELETE FROM drafts WHERE user_id = ? AND exam_id = ?');
+  const delDraftAll = d.prepare('DELETE FROM drafts WHERE user_id = ?');
+
+  return d.transaction(() => {
+    let targetExamIds;
+    let clearedDrafts = 0;
+
+    if (Array.isArray(examIds) && examIds.length > 0) {
+      targetExamIds = [...new Set(examIds.map(String))];
+      for (const eid of targetExamIds) {
+        clearedDrafts += delDraftOne.run(uid, eid).changes;
+        upsertReset.run(uid, eid, resetAt, String(resetBy || 'admin'));
+      }
+    } else {
+      // Reset all exams (both current catalog exams and any exam in existing drafts/records)
+      const allExamIds = new Set(d.prepare('SELECT id FROM exams').all().map((r) => r.id));
+      for (const r of d.prepare('SELECT DISTINCT exam_id FROM records WHERE user_id = ?').all(uid)) {
+        allExamIds.add(r.exam_id);
+      }
+      for (const r of d.prepare('SELECT exam_id FROM drafts WHERE user_id = ?').all(uid)) {
+        allExamIds.add(r.exam_id);
+      }
+      targetExamIds = [...allExamIds];
+      clearedDrafts = delDraftAll.run(uid).changes;
+      for (const eid of targetExamIds) {
+        upsertReset.run(uid, eid, resetAt, String(resetBy || 'admin'));
+      }
+    }
+
+    return { resetAt, clearedDrafts, examCount: targetExamIds.length };
+  })();
 }
 
 function getEarliestDraftExpiry() {
@@ -867,6 +955,10 @@ module.exports = {
   saveDraft,
   deleteDraft,
   listUserDraftExamIds,
+  listUserDrafts,
+  getUserExamResetAt,
+  listUserExamResets,
+  resetUserExamAttempts,
   getEarliestDraftExpiry,
   claimDraft,
   claimExpiredDrafts,

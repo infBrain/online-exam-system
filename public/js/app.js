@@ -21,6 +21,7 @@
     answers: {},
     flagged: new Set(),
     currentIndex: 0,
+    draftStartedAt: null,
     navFilter: 'all',
     expiresAtMs: 0,
     clockOffsetMs: 0,
@@ -232,21 +233,34 @@
       let btnClass = 'btn-primary';
       let restartFlag = false;
 
+      const maxAttempts = Number(exam.maxAttempts) || 0;
+      const usedAttempts = Number(exam.usedAttempts) || 0;
+      const canStart = exam.canStart !== undefined ? Boolean(exam.canStart) : (exam.hasDraft || exam.allowRetake || exam.attemptCount === 0);
+
       if (exam.hasDraft) {
         badge = '<span class="badge badge-warning">答题中</span>';
         actionLabel = '继续答题';
+      } else if (!canStart) {
+        badge = exam.everPassed
+          ? '<span class="badge badge-success">已通过</span>'
+          : '<span class="badge badge-danger">未通过</span>';
+        actionLabel = exam.latestRecordId ? '查看成绩' : '已达上限';
+        btnClass = 'btn-secondary';
       } else if (exam.attemptCount > 0) {
         badge = exam.everPassed
           ? '<span class="badge badge-success">已通过</span>'
           : '<span class="badge badge-danger">未通过</span>';
-        actionLabel = exam.allowRetake ? '重新作答' : '查看成绩';
-        btnClass = exam.allowRetake ? 'btn-secondary' : 'btn-primary';
-        restartFlag = exam.allowRetake;
+        actionLabel = '重新作答';
+        btnClass = 'btn-secondary';
+        restartFlag = true;
       }
 
+      const limitHint = maxAttempts > 0
+        ? (canStart ? `限 ${maxAttempts} 次 · 剩余 ${Math.max(0, maxAttempts - usedAttempts)} 次` : `已达 ${maxAttempts} 次上限`)
+        : '不限次数';
       const lastText = exam.attemptCount > 0
-        ? `最高 ${exam.bestScore} 分 · 已考 ${exam.attemptCount} 次`
-        : '尚未提交';
+        ? `最高 ${exam.bestScore} 分 · ${limitHint}`
+        : `尚未提交 · ${limitHint}`;
 
       return `
         <article class="card exam-card">
@@ -273,7 +287,7 @@
             <span class="exam-last-score tabular">${escapeHtml(lastText)}</span>
             <div style="display:flex;gap:8px;">
               ${exam.latestRecordId && !exam.hasDraft ? `<button type="button" class="btn btn-ghost btn-sm" data-view-record="${escapeHtml(exam.latestRecordId)}">查看解析</button>` : ''}
-              <button type="button" class="btn ${btnClass} btn-sm" data-start-exam="${escapeHtml(exam.id)}" data-allow-retake="${exam.allowRetake ? '1' : '0'}" data-latest="${escapeHtml(exam.latestRecordId || '')}" data-restart="${restartFlag ? '1' : '0'}">${actionLabel}</button>
+              <button type="button" class="btn ${btnClass} btn-sm" data-start-exam="${escapeHtml(exam.id)}" data-can-start="${canStart ? '1' : '0'}" data-latest="${escapeHtml(exam.latestRecordId || '')}" data-restart="${restartFlag ? '1' : '0'}" ${!canStart && !exam.latestRecordId ? 'disabled' : ''}>${actionLabel}</button>
             </div>
           </div>
         </article>
@@ -332,6 +346,7 @@
       state.currentRecord = null;
       document.getElementById('review-list').innerHTML = '';
       state.activeExam = data.exam;
+      state.draftStartedAt = data.draft.startedAt || null;
       state.answers = data.draft.answers || {};
       state.flagged = new Set(data.draft.flagged || []);
       state.currentIndex = Math.min(
@@ -412,7 +427,8 @@
         body: JSON.stringify({
           answers: state.answers,
           flagged: [...state.flagged],
-          currentIndex: state.currentIndex
+          currentIndex: state.currentIndex,
+          startedAt: state.draftStartedAt
         })
       }).catch(() => {});
     } catch {}
@@ -430,7 +446,8 @@
           body: {
             answers: state.answers,
             flagged: [...state.flagged],
-            currentIndex: state.currentIndex
+            currentIndex: state.currentIndex,
+            startedAt: state.draftStartedAt
           }
         });
         document.getElementById('autosave-status').textContent = '已自动保存';
@@ -438,8 +455,17 @@
         if (err && err.status === 409 && err.data && err.data.autoSubmitted && err.data.record) {
           stopTimer();
           state.activeExam = null;
+          state.draftStartedAt = null;
           showToast('考试时间已到，系统已按已答内容自动交卷', 'warning');
           showResult(err.data.record);
+          return;
+        }
+        if (err && err.status === 409 && err.data && err.data.sessionReset) {
+          stopTimer();
+          state.activeExam = null;
+          state.draftStartedAt = null;
+          showToast(err.message || '答题次数已被管理员重置，请重新开始', 'warning');
+          enterLobby('exams');
           return;
         }
         document.getElementById('autosave-status').textContent = '保存失败，将重试';
@@ -637,13 +663,24 @@
         body: {
           answers: state.answers,
           flagged: [...state.flagged],
-          submitReason
+          submitReason,
+          startedAt: state.draftStartedAt
         }
       });
       state.activeExam = null;
+      state.draftStartedAt = null;
       showToast('交卷成功，成绩已保存', 'success');
       showResult(data.record);
     } catch (err) {
+      if (err && err.status === 409 && err.data && err.data.sessionReset) {
+        stopTimer();
+        state.activeExam = null;
+        state.draftStartedAt = null;
+        state.submitting = false;
+        showToast(err.message || '本次答题已被管理员重置，请重新开始', 'warning');
+        enterLobby('exams');
+        return;
+      }
       showToast(err.message, 'error');
       state.submitting = false;
       if (state.activeExam) startCountdown();
@@ -801,9 +838,9 @@
   document.getElementById('exam-list-grid').addEventListener('click', (e) => {
     const startBtn = e.target.closest('[data-start-exam]');
     if (startBtn) {
-      if (startBtn.dataset.allowRetake === '0' && startBtn.dataset.latest && !startBtn.textContent.includes('继续')) {
+      if (startBtn.dataset.canStart === '0' && startBtn.dataset.latest) {
         loadAndShowRecord(startBtn.dataset.latest);
-      } else {
+      } else if (startBtn.dataset.canStart !== '0') {
         startExam(startBtn.dataset.startExam);
       }
       return;

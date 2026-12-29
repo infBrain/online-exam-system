@@ -70,7 +70,17 @@ function validateAndNormalizeExamPayload(payload) {
     throw new Error('durationMinutes 必须是 1 到 300 之间的数字');
   }
 
-  const allowRetake = payload.allowRetake !== undefined ? Boolean(payload.allowRetake) : true;
+  let maxAttempts = 0;
+  if (payload.maxAttempts !== undefined && payload.maxAttempts !== null && payload.maxAttempts !== '') {
+    const m = Number(payload.maxAttempts);
+    if (!Number.isFinite(m) || m < 0 || m > 999) {
+      throw new Error('maxAttempts 必须是 0 到 999 之间的整数（0 表示不限次数）');
+    }
+    maxAttempts = Math.round(m);
+  } else if (payload.allowRetake !== undefined) {
+    maxAttempts = Boolean(payload.allowRetake) ? 0 : 1;
+  }
+  const allowRetake = maxAttempts !== 1;
   const enabled = payload.enabled !== undefined ? Boolean(payload.enabled) : true;
 
   if (!Array.isArray(payload.questions) || payload.questions.length === 0) {
@@ -189,6 +199,7 @@ function validateAndNormalizeExamPayload(payload) {
     durationMinutes: Math.round(durationMinutes),
     totalScore,
     passingScore: Number(passingScore.toFixed(2)),
+    maxAttempts,
     allowRetake,
     enabled,
     createdAt: now,
@@ -205,6 +216,7 @@ function stripExamForCandidate(exam) {
     durationMinutes: exam.durationMinutes,
     totalScore: exam.totalScore,
     passingScore: exam.passingScore,
+    maxAttempts: Number(exam.maxAttempts) || 0,
     allowRetake: exam.allowRetake,
     enabled: exam.enabled,
     questionCount: exam.questions.length,

@@ -9,6 +9,8 @@ const {
   claimDraft,
   findRecentTimeoutRecord,
   listUserDraftExamIds,
+  getUserExamResetAt,
+  listUserExamResets,
   listUserRecords,
   findRecordById
 } = require('../storage');
@@ -24,6 +26,11 @@ const router = express.Router();
 
 router.use('/api/exam', requireCandidate);
 
+function countUsedAttempts(examRecords, resetAt) {
+  if (!resetAt) return examRecords.length;
+  return examRecords.filter((r) => r.submittedAt > resetAt).length;
+}
+
 // List available exams with current user's status
 router.get('/api/exam/exams', async (req, res) => {
   await sweepExpiredDrafts({ graceMs: 0, userId: req.user.id });
@@ -31,10 +38,16 @@ router.get('/api/exam/exams', async (req, res) => {
   const exams = loadExamSummaries({ enabledOnly: true });
   const myRecords = listUserRecords(req.user.id);
   const draftExamIds = new Set(listUserDraftExamIds(req.user.id));
+  const resetMap = listUserExamResets(req.user.id);
 
   const list = exams.map((exam) => {
     const attempts = myRecords.filter((r) => r.examId === exam.id);
     const hasDraft = draftExamIds.has(exam.id);
+    const resetAt = resetMap.get(exam.id) || null;
+    const maxAttempts = Number(exam.maxAttempts) || 0;
+    const usedAttempts = countUsedAttempts(attempts, resetAt);
+    const remainingAttempts = maxAttempts > 0 ? Math.max(0, maxAttempts - usedAttempts) : null;
+    const canStart = hasDraft || maxAttempts === 0 || usedAttempts < maxAttempts;
     const latest = attempts[0] || null;
     const bestScore = attempts.length > 0
       ? Math.max(...attempts.map((a) => a.score))
@@ -48,7 +61,11 @@ router.get('/api/exam/exams', async (req, res) => {
       durationMinutes: exam.durationMinutes,
       totalScore: exam.totalScore,
       passingScore: exam.passingScore,
-      allowRetake: exam.allowRetake,
+      maxAttempts,
+      allowRetake: maxAttempts !== 1,
+      usedAttempts,
+      remainingAttempts,
+      canStart,
       questionCount: exam.questionCount,
       hasDraft,
       attemptCount: attempts.length,
@@ -91,15 +108,18 @@ router.post('/api/exam/exams/:examId/start', async (req, res) => {
   }
 
   const myAttempts = listUserRecords(req.user.id).filter((r) => r.examId === exam.id);
+  const resetAt = getUserExamResetAt(req.user.id, exam.id);
+  const maxAttempts = Number(exam.maxAttempts) || 0;
+  const usedAttempts = countUsedAttempts(myAttempts, resetAt);
   const forceNew = Boolean(req.body?.restart);
 
-  if (!draft && !exam.allowRetake && myAttempts.length > 0) {
-    return res.status(403).json({ error: '该试卷不允许重复作答' });
+  if (!draft && maxAttempts > 0 && usedAttempts >= maxAttempts) {
+    return res.status(403).json({ error: `该试卷最多允许作答 ${maxAttempts} 次，已达上限` });
   }
 
   if (forceNew && draft) {
-    if (!exam.allowRetake && myAttempts.length > 0) {
-      return res.status(403).json({ error: '该试卷不允许重复作答' });
+    if (maxAttempts > 0 && usedAttempts >= maxAttempts) {
+      return res.status(403).json({ error: `该试卷最多允许作答 ${maxAttempts} 次，已达上限` });
     }
     deleteDraft(req.user.id, exam.id);
     draft = null;
@@ -165,18 +185,18 @@ router.put('/api/exam/exams/:examId/draft', async (req, res) => {
     });
   }
 
-  let createdNew = false;
+  // If no active draft exists (e.g., cleared by admin attempt reset or already submitted), reject stale tab save
   if (!draft) {
-    createdNew = true;
-    draft = {
-      userId: req.user.id,
-      examId: exam.id,
-      startedAt: new Date(nowMs).toISOString(),
-      expiresAt: new Date(nowMs + exam.durationMinutes * 60 * 1000).toISOString(),
-      answers: {},
-      flagged: [],
-      currentIndex: 0
-    };
+    return res.status(409).json({
+      error: '当前答题会话已被管理员重置或已交卷，请返回考试大厅重新开始',
+      sessionReset: true
+    });
+  }
+  if (req.body?.startedAt && draft.startedAt && String(req.body.startedAt) !== draft.startedAt) {
+    return res.status(409).json({
+      error: '检测到旧的答题会话，请返回考试大厅刷新后继续',
+      sessionReset: true
+    });
   }
 
   if (req.body?.answers && typeof req.body.answers === 'object' && !Array.isArray(req.body.answers)) {
@@ -194,7 +214,6 @@ router.put('/api/exam/exams/:examId/draft', async (req, res) => {
   }
   draft.updatedAt = new Date(nowMs).toISOString();
   saveDraft(req.user.id, exam.id, draft);
-  if (createdNew) scheduleNextAutoSubmit();
 
   return res.json({ ok: true, updatedAt: draft.updatedAt });
 });
@@ -207,20 +226,39 @@ router.post('/api/exam/exams/:examId/submit', async (req, res) => {
   }
 
   const submitReason = req.body?.submitReason === 'timeout' ? 'timeout' : 'manual';
+  const resetAt = getUserExamResetAt(req.user.id, exam.id);
+  const clientStartedAt = req.body?.startedAt ? String(req.body.startedAt) : null;
+
+  // Guard against a stale open browser tab submitting an attempt that started BEFORE an admin reset
+  if (clientStartedAt && resetAt && clientStartedAt <= resetAt) {
+    return res.status(409).json({
+      error: '本次答题已被管理员重置，旧进度已作废，请返回考试大厅重新开始',
+      sessionReset: true
+    });
+  }
+
   const claimedDraft = claimDraft(req.user.id, exam.id);
 
-  // If the server-side sweeper already auto-submitted this expired attempt, return that record without duplicating
+  // If no draft was found on a timeout submit: either already auto-submitted OR cleared by admin reset
   if (!claimedDraft && submitReason === 'timeout') {
     const sinceIso = new Date(Date.now() - 10 * 60 * 1000).toISOString();
     const existing = findRecentTimeoutRecord(req.user.id, exam.id, sinceIso);
-    if (existing) {
+    if (existing && (!resetAt || existing.submittedAt > resetAt)) {
       return res.status(200).json({ record: existing, alreadyAutoSubmitted: true });
+    }
+    if (resetAt) {
+      return res.status(409).json({
+        error: '本次答题已被管理员重置，旧倒计时已作废，请返回考试大厅重新开始',
+        sessionReset: true
+      });
     }
   }
 
   const myAttempts = listUserRecords(req.user.id).filter((r) => r.examId === exam.id);
-  if (!exam.allowRetake && myAttempts.length > 0) {
-    return res.status(403).json({ error: '该试卷不允许重复交卷' });
+  const maxAttempts = Number(exam.maxAttempts) || 0;
+  const usedAttempts = countUsedAttempts(myAttempts, resetAt);
+  if (maxAttempts > 0 && usedAttempts >= maxAttempts) {
+    return res.status(403).json({ error: `该试卷最多允许作答 ${maxAttempts} 次，已达上限` });
   }
 
   try {

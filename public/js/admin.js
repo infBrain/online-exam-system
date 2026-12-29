@@ -420,7 +420,10 @@
         </td>
         <td class="tabular">${exam.questionCount} 题</td>
         <td class="tabular">${exam.totalScore} / <strong>${exam.passingScore}</strong></td>
-        <td class="tabular">${exam.durationMinutes} 分钟</td>
+        <td class="tabular">
+          <div>${exam.durationMinutes} 分钟</div>
+          <div style="font-size:12px;color:var(--text-muted);">${exam.maxAttempts > 0 ? `限 ${exam.maxAttempts} 次` : '不限次数'}</div>
+        </td>
         <td class="tabular">${exam.participantCount} 人 / ${exam.submissionCount} 次</td>
         <td>${exam.enabled ? '<span class="badge badge-success">已发布</span>' : '<span class="badge badge-neutral">已停用</span>'}</td>
         <td>
@@ -524,7 +527,8 @@
               <tr><td><code>description</code></td><td>string</td><td>否</td><td><code>""</code></td><td>试卷简介/考试说明，展示在考生大厅卡片。</td></tr>
               <tr><td><code>durationMinutes</code></td><td>number</td><td>否</td><td><code>30</code></td><td>考试时长（分钟），范围 1 ~ 300。</td></tr>
               <tr><td><code>passingScore</code></td><td>number</td><td>否</td><td>总分 60%</td><td>及格分数线，须满足 <code>0 &lt;= passingScore &lt;= 总分</code>（总分由各题 <code>score</code> 自动求和）。</td></tr>
-              <tr><td><code>allowRetake</code></td><td>boolean</td><td>否</td><td><code>true</code></td><td>是否允许重复作答；<code>false</code> 表示每人仅能考一次。</td></tr>
+              <tr><td><code>maxAttempts</code></td><td>number</td><td>否</td><td><code>0</code></td><td>每人最多可作答次数（0 ~ 999）；<code>0</code> 表示不限次数，<code>1</code> 表示仅限 1 次，<code>3</code> 表示最多作答 3 次。</td></tr>
+              <tr><td><code>allowRetake</code></td><td>boolean</td><td>否</td><td><code>true</code></td><td>兼容旧字段：未填 <code>maxAttempts</code> 时生效（<code>false</code> 等价于 <code>maxAttempts: 1</code>）。</td></tr>
               <tr><td><code>enabled</code></td><td>boolean</td><td>否</td><td><code>true</code></td><td>导入后是否立即发布给考生可见。</td></tr>
               <tr><td><code>id</code></td><td>string</td><td>否</td><td>自动生成</td><td>试卷 ID（仅限字母/数字/下划线/短横线）；若重复会自动加随机后缀防覆盖。</td></tr>
             </tbody>
@@ -634,9 +638,13 @@
             <input id="edit-exam-duration" class="form-input" type="number" min="1" max="300" value="${exam.durationMinutes}">
           </div>
         </div>
+        <div class="form-group">
+          <label class="form-label">最多作答次数（0 表示不限次数）</label>
+          <input id="edit-exam-max-attempts" class="form-input" type="number" min="0" max="999" step="1" value="${Number(exam.maxAttempts) || 0}">
+          <span class="form-hint">填 0 表示不限次数；填 1 表示仅限 1 次；填 2 表示每人最多作答 2 次。可在“用户管理”中为单个用户重置次数。</span>
+        </div>
         <div style="display:flex;gap:18px;margin-top:4px;">
           <label class="checkbox-label"><input id="edit-exam-enabled" type="checkbox" ${exam.enabled ? 'checked' : ''}> 已发布（考生可见）</label>
-          <label class="checkbox-label"><input id="edit-exam-retake" type="checkbox" ${exam.allowRetake ? 'checked' : ''}> 允许重复作答</label>
         </div>
       `,
       footerHtml: `
@@ -653,8 +661,8 @@
             description: document.getElementById('edit-exam-desc').value.trim(),
             passingScore: Number(document.getElementById('edit-exam-pass').value),
             durationMinutes: Number(document.getElementById('edit-exam-duration').value),
-            enabled: document.getElementById('edit-exam-enabled').checked,
-            allowRetake: document.getElementById('edit-exam-retake').checked
+            maxAttempts: Number(document.getElementById('edit-exam-max-attempts').value),
+            enabled: document.getElementById('edit-exam-enabled').checked
           }
         });
         closeModal();
@@ -790,6 +798,7 @@
         <td>
           <div class="table-actions">
             <button type="button" class="btn btn-secondary btn-sm" data-edit-user='${escapeHtml(JSON.stringify({ id: u.id, username: u.username, displayName: u.displayName, department: u.department, role: u.role, status: u.status }))}'>编辑</button>
+            ${u.role === 'user' ? `<button type="button" class="btn btn-secondary btn-sm" data-reset-user-attempts="${escapeHtml(u.id)}">重置次数</button>` : ''}
             <button type="button" class="btn btn-ghost btn-sm" data-toggle-user-status="${escapeHtml(u.id)}" data-next-status="${u.status === 'active' ? 'disabled' : 'active'}">${u.status === 'active' ? '禁用' : '启用'}</button>
             ${!isSelf ? `<button type="button" class="btn btn-danger-outline btn-sm" data-delete-user="${escapeHtml(u.id)}" data-username="${escapeHtml(u.username)}">删除</button>` : ''}
           </div>
@@ -798,6 +807,85 @@
     `;
     }).join('');
     syncSelectionUI('admin-users-tbody', 'users-select-all', 'btn-batch-delete-users', 'users-selected-count', state.selectedUserIds);
+  }
+
+  async function openResetUserAttemptsModal(userId) {
+    try {
+      const data = await apiFetch(`/api/admin/users/${encodeURIComponent(userId)}/attempts`);
+      const u = data.user;
+      const exams = data.exams || [];
+
+      const examOptionsHtml = `<option value="all">全部试卷（重置全部次数并清除全部未交卷草稿）</option>` +
+        exams.map((e) => {
+          const limitText = e.maxAttempts > 0 ? `已用 ${e.usedAttempts}/${e.maxAttempts} 次` : `已用 ${e.usedAttempts} 次 · 不限`;
+          const draftTag = e.hasDraft ? ' · 答题中' : '';
+          return `<option value="${escapeHtml(e.examId)}">${escapeHtml(e.examTitle)}（${limitText}${draftTag}）</option>`;
+        }).join('');
+
+      const rowsHtml = exams.length === 0
+        ? '<tr><td colspan="4" style="text-align:center;color:var(--text-muted);padding:14px;">暂无试卷</td></tr>'
+        : exams.map((e) => `
+          <tr>
+            <td style="font-weight:500;">${escapeHtml(e.examTitle)}</td>
+            <td class="tabular">${e.maxAttempts > 0 ? `${e.usedAttempts} / ${e.maxAttempts} 次` : `${e.usedAttempts} 次（不限）`}</td>
+            <td>${e.hasDraft ? '<span class="badge badge-warning">答题中</span>' : (e.maxAttempts > 0 && e.usedAttempts >= e.maxAttempts ? '<span class="badge badge-danger">已达上限</span>' : '<span class="badge badge-success">可作答</span>')}</td>
+            <td class="tabular" style="font-size:12px;color:var(--text-muted);">${e.resetAt ? escapeHtml(formatDateTime(e.resetAt)) : '-'}</td>
+          </tr>
+        `).join('');
+
+      openModal({
+        title: `重置答题次数：${u.displayName || u.username}`,
+        bodyHtml: `
+          <div id="modal-form-error" class="form-error hidden"></div>
+          <p style="font-size:13px;color:var(--text-secondary);margin-bottom:14px;">
+            账号：<strong>${escapeHtml(u.username)}</strong>（${escapeHtml(u.department || '未分组')}）
+          </p>
+          <div class="form-group">
+            <label class="form-label" for="reset-attempts-exam">选择需要重置的试卷</label>
+            <select id="reset-attempts-exam" class="form-select">${examOptionsHtml}</select>
+            <span class="form-hint">重置后该用户可重新获得完整作答次数；若该用户存在未交卷草稿，将一并清除并取消旧的自动收卷定时器（历史成绩仍保留）。</span>
+          </div>
+          <div class="table-wrap" style="border:1px solid var(--border-color);border-radius:var(--radius-sm);">
+            <table class="data-table" style="min-width:0;">
+              <thead>
+                <tr>
+                  <th>试卷</th>
+                  <th>本轮已用 / 上限</th>
+                  <th>状态</th>
+                  <th>上次重置</th>
+                </tr>
+              </thead>
+              <tbody>${rowsHtml}</tbody>
+            </table>
+          </div>
+        `,
+        footerHtml: `
+          <button type="button" class="btn btn-secondary" data-modal-close="1">取消</button>
+          <button type="button" class="btn btn-primary" id="btn-confirm-reset-attempts">确认重置</button>
+        `,
+        large: true
+      });
+
+      document.getElementById('btn-confirm-reset-attempts').addEventListener('click', async () => {
+        const examId = document.getElementById('reset-attempts-exam').value || 'all';
+        try {
+          const res = await apiFetch(`/api/admin/users/${encodeURIComponent(u.id)}/reset-attempts`, {
+            method: 'POST',
+            body: { examId }
+          });
+          closeModal();
+          const draftTip = res.clearedDrafts > 0 ? `，已清除 ${res.clearedDrafts} 份进行中草稿与定时记录` : '';
+          showToast(`已重置 ${u.displayName || u.username} 的答题次数${draftTip}`, 'success');
+          loadUsers();
+        } catch (err) {
+          const el = document.getElementById('modal-form-error');
+          el.textContent = err.message;
+          el.classList.remove('hidden');
+        }
+      });
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
   }
 
   function openAddUserModal() {
@@ -1204,6 +1292,9 @@
   document.getElementById('admin-users-tbody').addEventListener('click', async (e) => {
     const ed = e.target.closest('[data-edit-user]');
     if (ed) return openEditUserModal(JSON.parse(ed.dataset.editUser));
+
+    const rst = e.target.closest('[data-reset-user-attempts]');
+    if (rst) return openResetUserAttemptsModal(rst.dataset.resetUserAttempts);
 
     const tog = e.target.closest('[data-toggle-user-status]');
     if (tog) {
