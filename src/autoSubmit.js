@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const { AUTO_SUBMIT_GRACE_MS } = require('./config');
+const { getNowMs } = require('./timeSync');
 const {
   findUserById,
   findExamById,
@@ -15,7 +16,7 @@ const { gradeSubmission } = require('./grader');
 const MAX_TIMEOUT_MS = 2_147_483_647; // 32-bit signed int max (~24.8 days)
 
 async function buildAndSaveSubmission({ user, exam, draft, answers, flagged, submitReason = 'manual', startedAtOverride }) {
-  const nowMs = Date.now();
+  const nowMs = getNowMs();
   const submittedAt = new Date(nowMs).toISOString();
   const startedAt = draft?.startedAt || startedAtOverride || submittedAt;
   const startedMs = new Date(startedAt).getTime();
@@ -112,7 +113,7 @@ function scheduleNextAutoSubmit() {
 
   const targetMs = new Date(earliestIso).getTime() + Math.max(0, scheduledGraceMs);
   const delayMs = Number.isFinite(targetMs)
-    ? Math.min(MAX_TIMEOUT_MS, Math.max(0, targetMs - Date.now()))
+    ? Math.min(MAX_TIMEOUT_MS, Math.max(0, targetMs - getNowMs()))
     : 0;
 
   nextTimer = setTimeout(async () => {
@@ -137,7 +138,7 @@ async function sweepExpiredDrafts({ graceMs = AUTO_SUBMIT_GRACE_MS, userId = nul
   if (!userId && sweepingAll) return [];
   if (!userId) sweepingAll = true;
   try {
-    const cutoffIso = new Date(Date.now() - Math.max(0, graceMs)).toISOString();
+    const cutoffIso = new Date(getNowMs() - Math.max(0, graceMs)).toISOString();
     const expired = claimExpiredDrafts(cutoffIso, userId);
     if (expired.length === 0) return [];
 

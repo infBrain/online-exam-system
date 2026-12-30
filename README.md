@@ -69,6 +69,7 @@ npm start
 | `COOKIE_SECURE` | 自动检测 HTTPS | 设为 `true` 强制 Cookie 带 `Secure` 标记 |
 | `MAX_LOGIN_FAILURES` | `5` | 单账号连续失败锁定阈值（15 分钟） |
 | `AUTO_SUBMIT_GRACE_MS` | `15000` | 后台收卷宽限时间（毫秒），避免与在线浏览器倒计时交卷撞车 |
+| `TIME_SYNC_URL` | `http://quan.suning.com/getSysTime.do` | 启动时在线时间校准接口（设为 `off` 关闭，纯离线环境自动回退本机时钟） |
 | `UV_THREADPOOL_SIZE` | `8` | 异步 `scrypt` 线程池大小（高并发登录建议设为 CPU 核数） |
 
 ## 默认测试账号
@@ -108,6 +109,7 @@ npm start
 - `src/security.js`：RSA-OAEP-SHA256 传输加密解密、防重放、防爆破锁定、安全头与 CSRF 校验
 - `src/grader.js`：试卷 JSON 校验标准化、剥离答案与客观题自动判分
 - `src/autoSubmit.js`：事件驱动零轮询服务端自动收卷与判分调度
+- `src/timeSync.js`：苏宁在线校时与时钟偏移缓存（断网自动回退本机时钟）
 - `src/excelExporter.js`：按个人最高成绩生成带汇总表的 `.xlsx` 报表
 - `src/routes/`：`authRoutes.js`、`examRoutes.js`、`adminRoutes.js`
 

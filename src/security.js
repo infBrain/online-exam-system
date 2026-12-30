@@ -6,6 +6,7 @@ const {
   LOGIN_LOCK_MS
 } = require('./config');
 const { getLoginAttempt, recordLoginFailureInDb, clearLoginAttempt } = require('./storage');
+const { getNowMs } = require('./timeSync');
 
 // ---------- RSA-OAEP-SHA256 password transport encryption ----------
 const { publicKey: PUBLIC_KEY_PEM, privateKey: PRIVATE_KEY_PEM } = crypto.generateKeyPairSync('rsa', {
@@ -40,7 +41,7 @@ function getPublicKeyInfo() {
     keyId: KEY_ID,
     publicKey: PUBLIC_KEY_PEM,
     algorithm: 'RSA-OAEP-SHA256',
-    serverNow: Date.now()
+    serverNow: getNowMs()
   };
 }
 
@@ -63,7 +64,7 @@ function decryptPasswordPayload(encryptedB64, keyId) {
   if (!payload || typeof payload.p !== 'string') {
     throw new SecurityError(400, '密码载荷格式无效', 'DECRYPT_FAILED');
   }
-  if (!Number.isFinite(Number(payload.ts)) || Math.abs(Date.now() - Number(payload.ts)) > MAX_CLOCK_SKEW_MS) {
+  if (!Number.isFinite(Number(payload.ts)) || Math.abs(getNowMs() - Number(payload.ts)) > MAX_CLOCK_SKEW_MS) {
     throw new SecurityError(400, '请求已过期，请刷新页面后重试', 'REQUEST_EXPIRED');
   }
   if (typeof payload.n !== 'string' || payload.n.length < 8) {

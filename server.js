@@ -8,7 +8,8 @@ const express = require('express');
 const { PORT } = require('./src/config');
 const { ensureDataDirs, closeDatabase } = require('./src/storage');
 const { ensureSeedData } = require('./src/seed');
-const { startAutoSubmitScheduler } = require('./src/autoSubmit');
+const { startAutoSubmitScheduler, scheduleNextAutoSubmit } = require('./src/autoSubmit');
+const { syncTimeNow, getNowDate } = require('./src/timeSync');
 const { securityHeadersMiddleware, csrfOriginCheckMiddleware } = require('./src/security');
 const authRoutes = require('./src/routes/authRoutes');
 const examRoutes = require('./src/routes/examRoutes');
@@ -59,7 +60,7 @@ function createApp() {
 
   // Health check
   app.get('/api/health', (req, res) => {
-    res.json({ ok: true, time: new Date().toISOString() });
+    res.json({ ok: true, time: getNowDate().toISOString() });
   });
 
   // API routes
@@ -88,6 +89,15 @@ function createApp() {
 if (require.main === module) {
   const app = createApp();
   const stopAutoSubmit = startAutoSubmitScheduler();
+  // One-time non-blocking online time calibration on boot (gracefully falls back to local clock if offline)
+  syncTimeNow().then((st) => {
+    if (st.synced) {
+      console.log(`[time-sync] 在线校时成功（偏差 ${st.offsetMs}ms，RTT ${st.lastRttMs}ms，来源 ${st.source}）`);
+      scheduleNextAutoSubmit();
+    } else if (st.lastError) {
+      console.log(`[time-sync] 在线校时不可用（${st.lastError}），已回退本机时钟`);
+    }
+  }).catch(() => {});
   const server = app.listen(PORT, () => {
     console.log(`在线答题系统已启动:`);
     console.log(`  考生前台: http://localhost:${PORT}`);

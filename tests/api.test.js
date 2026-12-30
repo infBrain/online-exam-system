@@ -8,6 +8,7 @@ const ExcelJS = require('exceljs');
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'exam-test-'));
 process.env.EXAM_DATA_DIR = tmpDir;
+process.env.TIME_SYNC_URL = 'off';
 
 const crypto = require('node:crypto');
 const { createApp, closeDatabase } = require('../server');
@@ -1143,4 +1144,75 @@ test('Scheduled exam publishing and candidate visibility enforcement across list
   assert.equal(patchImmediate.data.exam.publishAt, null);
   const candList4 = await reqJson('/api/exam/exams', { cookie: aliceCookie });
   assert.equal(candList4.data.exams.some((e) => e.id === examId), true);
+});
+
+test('Online time calibration (Suning format): parses UTC+8 accurately and calibrates scheduled visibility', async () => {
+  const { parseSuningTimeMs, syncTimeNow, getTimeSyncStatus, resetTimeSync } = require('../src/timeSync');
+
+  // 1. Exact UTC+8 parsing of Suning API format
+  const parsed = parseSuningTimeMs('{"sysTime2":"2026-12-30 10:22:35","sysTime1":"20261230102235"}');
+  assert.ok(parsed);
+  assert.equal(parsed.ms, Date.parse('2026-12-30T10:22:35+08:00'));
+
+  const adminLogin = await reqJson('/api/admin/auth/login', {
+    method: 'POST',
+    body: { username: 'admin', password: 'admin123' }
+  });
+  const adminCookie = adminLogin.cookie;
+  const aliceLogin = await reqJson('/api/auth/login', {
+    method: 'POST',
+    body: { username: 'alice', password: '123456' }
+  });
+  const aliceCookie = aliceLogin.cookie;
+
+  // Admin time status & manual sync endpoints work cleanly
+  const timeRes = await reqJson('/api/admin/time', { cookie: adminCookie });
+  assert.equal(timeRes.status, 200);
+  assert.equal(typeof timeRes.data.serverNowMs, 'number');
+  const syncEndpoint = await reqJson('/api/admin/time/sync', { method: 'POST', cookie: adminCookie });
+  assert.equal(syncEndpoint.status, 200);
+
+  // 2. Upload exam scheduled +1h in the future (relative to local machine clock)
+  const plus1h = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  const up = await reqJson('/api/admin/exams/upload', {
+    method: 'POST',
+    cookie: adminCookie,
+    body: {
+      title: '在线校时触发卷',
+      durationMinutes: 10,
+      passingScore: 10,
+      enabled: true,
+      publishAt: plus1h,
+      questions: [{ id: 'ts-q1', type: 'judge', stem: '校时题', answer: 'A', score: 10 }]
+    }
+  });
+  assert.equal(up.status, 201);
+  const examId = up.data.exam.id;
+
+  // Hidden before calibration
+  assert.equal((await reqJson('/api/exam/exams', { cookie: aliceCookie })).data.exams.some((e) => e.id === examId), false);
+
+  // Spin up a local mock server mimicking http://quan.suning.com/getSysTime.do shifted +2h ahead of local clock
+  const mockServer = http.createServer((req, res) => {
+    const bj = new Date(Date.now() + 2 * 60 * 60 * 1000 + 8 * 60 * 60 * 1000);
+    const pad = (n) => String(n).padStart(2, '0');
+    const sysTime2 = `${bj.getUTCFullYear()}-${pad(bj.getUTCMonth() + 1)}-${pad(bj.getUTCDate())} ${pad(bj.getUTCHours())}:${pad(bj.getUTCMinutes())}:${pad(bj.getUTCSeconds())}`;
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ sysTime2, sysTime1: sysTime2.replace(/[- :]/g, '') }));
+  });
+  await new Promise((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
+  const mockUrl = `http://127.0.0.1:${mockServer.address().port}/getSysTime.do`;
+
+  try {
+    const st = await syncTimeNow({ url: mockUrl, timeoutMs: 2000 });
+    assert.equal(st.synced, true);
+    assert.ok(st.offsetMs > 1.9 * 60 * 60 * 1000 && st.offsetMs < 2.1 * 60 * 60 * 1000);
+
+    // Calibrated time is now +2h, past the +1h publishAt -> exam immediately becomes visible!
+    assert.equal((await reqJson('/api/exam/exams', { cookie: aliceCookie })).data.exams.some((e) => e.id === examId), true);
+  } finally {
+    resetTimeSync();
+    await new Promise((resolve) => mockServer.close(resolve));
+  }
+  assert.equal(getTimeSyncStatus().offsetMs, 0);
 });

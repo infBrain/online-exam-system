@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const { getNowMs } = require('./timeSync');
 
 const ALLOWED_TYPES = new Set(['single', 'multiple', 'judge']);
 
@@ -323,7 +324,7 @@ function gradeSubmission(exam, answersMap = {}, flaggedIds = []) {
   };
 }
 
-function isExamVisibleToCandidate(exam, nowMs = Date.now()) {
+function isExamVisibleToCandidate(exam, nowMs = getNowMs()) {
   if (!exam || !exam.enabled) return false;
   if (!exam.publishAt) return true;
   const pubMs = new Date(exam.publishAt).getTime();
@@ -331,7 +332,7 @@ function isExamVisibleToCandidate(exam, nowMs = Date.now()) {
   return nowMs >= pubMs;
 }
 
-function getExamPublishStatus(exam, nowMs = Date.now()) {
+function getExamPublishStatus(exam, nowMs = getNowMs()) {
   if (!exam || !exam.enabled) return 'disabled';
   if (exam.publishAt) {
     const pubMs = new Date(exam.publishAt).getTime();

@@ -39,6 +39,7 @@ const {
 const { validateAndNormalizeExamPayload, getExamPublishStatus } = require('../grader');
 const { generateScoreExcel } = require('../excelExporter');
 const { sweepExpiredDrafts, scheduleNextAutoSubmit } = require('../autoSubmit');
+const { getTimeSyncStatus, syncTimeNow } = require('../timeSync');
 
 const router = express.Router();
 const upload = multer({
@@ -191,6 +192,17 @@ function buildDashboardData(examIdFilter) {
     recentRecords
   };
 }
+
+// Time sync status & manual online calibration
+router.get('/api/admin/time', (req, res) => {
+  return res.json(getTimeSyncStatus());
+});
+
+router.post('/api/admin/time/sync', async (req, res) => {
+  const status = await syncTimeNow();
+  scheduleNextAutoSubmit();
+  return res.json(status);
+});
 
 // Dashboard Analytics
 router.get('/api/admin/dashboard', async (req, res) => {

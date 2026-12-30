@@ -680,6 +680,10 @@
           <label class="form-label" for="edit-exam-publish-at">定时发布时间</label>
           <input id="edit-exam-publish-at" class="form-input" type="datetime-local" value="${escapeHtml(initialPublishVal)}">
           <span class="form-hint">到达该时间前，考生大厅不展示该试卷且无法开考；到点后自动对考生可见，无需人工操作。</span>
+          <div style="margin-top:8px;padding:8px 10px;border:1px solid var(--border-color);border-radius:var(--radius-sm);background:var(--bg-canvas);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--text-secondary);">
+            <span id="edit-exam-time-status" class="tabular">正在获取服务端校时状态...</span>
+            <button type="button" id="btn-sync-server-time" class="btn btn-secondary btn-sm" style="padding:3px 9px;font-size:12px;">立即在线校时</button>
+          </div>
         </div>
       `,
       footerHtml: `
@@ -691,6 +695,44 @@
     const modeSelect = document.getElementById('edit-exam-publish-mode');
     const publishWrap = document.getElementById('edit-exam-publish-at-wrap');
     const publishInput = document.getElementById('edit-exam-publish-at');
+    const timeStatusEl = document.getElementById('edit-exam-time-status');
+    const syncTimeBtn = document.getElementById('btn-sync-server-time');
+
+    function renderTimeSyncInfo(st) {
+      if (!timeStatusEl) return;
+      const nowStr = formatDateTime(st.serverNowIso);
+      const offsetSec = (Number(st.offsetMs || 0) / 1000).toFixed(1);
+      if (st.synced) {
+        timeStatusEl.textContent = `校准时间：${nowStr}（在线校时已同步，偏差 ${offsetSec}s）`;
+      } else {
+        const reason = st.lastError ? `：${st.lastError}` : '';
+        timeStatusEl.textContent = `当前时间：${nowStr}（本机时钟${reason}）`;
+      }
+    }
+
+    apiFetch('/api/admin/time').then(renderTimeSyncInfo).catch(() => {
+      if (timeStatusEl) timeStatusEl.textContent = '无法获取校时状态';
+    });
+
+    syncTimeBtn.addEventListener('click', async () => {
+      syncTimeBtn.disabled = true;
+      syncTimeBtn.textContent = '校时中...';
+      try {
+        const st = await apiFetch('/api/admin/time/sync', { method: 'POST' });
+        renderTimeSyncInfo(st);
+        if (st.synced) {
+          showToast(`在线校时成功（偏差 ${(st.offsetMs / 1000).toFixed(1)} 秒）`, 'success');
+        } else {
+          showToast(st.lastError ? `在线校时失败（${st.lastError}），继续使用本机时钟` : '当前未启用在线校时', 'warning');
+        }
+      } catch (err) {
+        showToast(err.message, 'error');
+      } finally {
+        syncTimeBtn.disabled = false;
+        syncTimeBtn.textContent = '立即在线校时';
+      }
+    });
+
     modeSelect.addEventListener('change', () => {
       const isScheduled = modeSelect.value === 'scheduled';
       publishWrap.classList.toggle('hidden', !isScheduled);

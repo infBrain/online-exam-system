@@ -1,6 +1,7 @@
 const fs = require('fs');
 const Database = require('better-sqlite3');
 const { DATA_DIR, DB_FILE } = require('./config');
+const { getNowIso } = require('./timeSync');
 
 let db = null;
 let lastSessionCleanupMs = 0;
@@ -615,7 +616,7 @@ function countExams() {
 function loadExamSummaries({ enabledOnly = false, visibleOnly = false } = {}) {
   const d = getDb();
   if (visibleOnly) {
-    const nowIso = new Date().toISOString();
+    const nowIso = getNowIso();
     return d
       .prepare(
         `SELECT ${EXAM_SUMMARY_COLS} FROM exams
@@ -635,7 +636,7 @@ function loadExamSummaries({ enabledOnly = false, visibleOnly = false } = {}) {
 function loadExams({ enabledOnly = false, visibleOnly = false } = {}) {
   const d = getDb();
   if (visibleOnly) {
-    const nowIso = new Date().toISOString();
+    const nowIso = getNowIso();
     return d
       .prepare(
         `SELECT * FROM exams
@@ -773,7 +774,7 @@ function listUserExamResets(userId) {
 function resetUserExamAttempts(userId, { examIds = null, resetBy = 'admin' } = {}) {
   const d = getDb();
   const uid = String(userId);
-  const resetAt = new Date().toISOString();
+  const resetAt = getNowIso();
   const upsertReset = d.prepare(`INSERT INTO user_exam_resets (user_id, exam_id, reset_at, reset_by)
     VALUES (?, ?, ?, ?)
     ON CONFLICT(user_id, exam_id) DO UPDATE SET reset_at = excluded.reset_at, reset_by = excluded.reset_by`);

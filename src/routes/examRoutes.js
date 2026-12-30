@@ -15,6 +15,7 @@ const {
   findRecordById
 } = require('../storage');
 const { stripExamForCandidate, isExamVisibleToCandidate } = require('../grader');
+const { getNowMs } = require('../timeSync');
 const {
   buildAndSaveSubmission,
   finalizeExpiredDraft,
@@ -86,7 +87,7 @@ router.post('/api/exam/exams/:examId/start', async (req, res) => {
   if (!exam || !exam.enabled) {
     return res.status(404).json({ error: '试卷不存在或已下线' });
   }
-  const nowMs = Date.now();
+  const nowMs = getNowMs();
   if (!isExamVisibleToCandidate(exam, nowMs)) {
     return res.status(403).json({ error: '该试卷尚未到发布时间，请稍后再来作答' });
   }
@@ -163,7 +164,7 @@ router.put('/api/exam/exams/:examId/draft', async (req, res) => {
   if (!exam || !exam.enabled) {
     return res.status(404).json({ error: '试卷不存在或已下线' });
   }
-  const nowMs = Date.now();
+  const nowMs = getNowMs();
   if (!isExamVisibleToCandidate(exam, nowMs)) {
     return res.status(403).json({ error: '该试卷尚未到发布时间' });
   }
@@ -252,7 +253,7 @@ router.post('/api/exam/exams/:examId/submit', async (req, res) => {
 
   // If no draft was found on a timeout submit: either already auto-submitted OR cleared by admin reset
   if (!claimedDraft && submitReason === 'timeout') {
-    const sinceIso = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+    const sinceIso = new Date(getNowMs() - 10 * 60 * 1000).toISOString();
     const existing = findRecentTimeoutRecord(req.user.id, exam.id, sinceIso);
     if (existing && (!resetAt || existing.submittedAt > resetAt)) {
       return res.status(200).json({ record: existing, alreadyAutoSubmitted: true });
