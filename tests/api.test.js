@@ -1030,3 +1030,117 @@ test('Exam maxAttempts limit, admin reset attempts, and active draft/timer clean
     stopScheduler();
   }
 });
+
+test('Scheduled exam publishing and candidate visibility enforcement across list, start, draft, and submit', async () => {
+  const adminLogin = await reqJson('/api/admin/auth/login', {
+    method: 'POST',
+    body: { username: 'admin', password: 'admin123' }
+  });
+  assert.equal(adminLogin.status, 200);
+  const adminCookie = adminLogin.cookie;
+
+  const aliceLogin = await reqJson('/api/auth/login', {
+    method: 'POST',
+    body: { username: 'alice', password: '123456' }
+  });
+  assert.equal(aliceLogin.status, 200);
+  const aliceCookie = aliceLogin.cookie;
+
+  // 1. Upload exam scheduled 1 hour in the future
+  const futureIso = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  const up = await reqJson('/api/admin/exams/upload', {
+    method: 'POST',
+    cookie: adminCookie,
+    body: {
+      title: '定时发布测试卷',
+      durationMinutes: 15,
+      passingScore: 10,
+      enabled: true,
+      publishAt: futureIso,
+      questions: [{ id: 'sched-q1', type: 'judge', stem: '定时发布题', answer: 'A', score: 10 }]
+    }
+  });
+  assert.equal(up.status, 201);
+  const examId = up.data.exam.id;
+
+  // Admin list sees publishStatus = 'scheduled'
+  const adminList1 = await reqJson('/api/admin/exams', { cookie: adminCookie });
+  const adminItem1 = adminList1.data.exams.find((e) => e.id === examId);
+  assert.equal(adminItem1.publishStatus, 'scheduled');
+  assert.equal(adminItem1.publishAt, futureIso);
+
+  // Candidate CANNOT see it in list, CANNOT start, CANNOT direct-submit
+  const candList1 = await reqJson('/api/exam/exams', { cookie: aliceCookie });
+  assert.equal(candList1.data.exams.some((e) => e.id === examId), false);
+  assert.equal((await reqJson(`/api/exam/exams/${examId}/start`, { method: 'POST', cookie: aliceCookie })).status, 403);
+  assert.equal(
+    (await reqJson(`/api/exam/exams/${examId}/submit`, {
+      method: 'POST',
+      cookie: aliceCookie,
+      body: { answers: { 'sched-q1': 'A' } }
+    })).status,
+    403
+  );
+
+  // Invalid publishAt rejected with 400
+  const badPatch = await reqJson(`/api/admin/exams/${examId}`, {
+    method: 'PATCH',
+    cookie: adminCookie,
+    body: { publishAt: 'not-a-date' }
+  });
+  assert.equal(badPatch.status, 400);
+
+  // 2. Once publishAt is in the past, exam automatically becomes visible & playable
+  const pastIso = new Date(Date.now() - 60 * 1000).toISOString();
+  const patchPast = await reqJson(`/api/admin/exams/${examId}`, {
+    method: 'PATCH',
+    cookie: adminCookie,
+    body: { enabled: true, publishAt: pastIso }
+  });
+  assert.equal(patchPast.status, 200);
+  assert.equal(patchPast.data.exam.publishStatus, 'published');
+
+  const candList2 = await reqJson('/api/exam/exams', { cookie: aliceCookie });
+  assert.equal(candList2.data.exams.some((e) => e.id === examId), true);
+  const st = await reqJson(`/api/exam/exams/${examId}/start`, { method: 'POST', cookie: aliceCookie });
+  assert.equal(st.status, 200);
+  const sub = await reqJson(`/api/exam/exams/${examId}/submit`, {
+    method: 'POST',
+    cookie: aliceCookie,
+    body: { answers: { 'sched-q1': 'A' }, startedAt: st.data.draft.startedAt }
+  });
+  assert.equal(sub.status, 201);
+
+  // 3. Disabling exam (enabled=false) overrides publishAt and hides + blocks candidate access
+  const patchDisabled = await reqJson(`/api/admin/exams/${examId}`, {
+    method: 'PATCH',
+    cookie: adminCookie,
+    body: { enabled: false }
+  });
+  assert.equal(patchDisabled.status, 200);
+  assert.equal(patchDisabled.data.exam.publishStatus, 'disabled');
+
+  const candList3 = await reqJson('/api/exam/exams', { cookie: aliceCookie });
+  assert.equal(candList3.data.exams.some((e) => e.id === examId), false);
+  assert.equal((await reqJson(`/api/exam/exams/${examId}/start`, { method: 'POST', cookie: aliceCookie })).status, 404);
+  assert.equal(
+    (await reqJson(`/api/exam/exams/${examId}/submit`, {
+      method: 'POST',
+      cookie: aliceCookie,
+      body: { answers: { 'sched-q1': 'A' } }
+    })).status,
+    403
+  );
+
+  // 4. Switching back to immediate publish (enabled=true, publishAt=null) makes it visible again
+  const patchImmediate = await reqJson(`/api/admin/exams/${examId}`, {
+    method: 'PATCH',
+    cookie: adminCookie,
+    body: { enabled: true, publishAt: null }
+  });
+  assert.equal(patchImmediate.status, 200);
+  assert.equal(patchImmediate.data.exam.publishStatus, 'published');
+  assert.equal(patchImmediate.data.exam.publishAt, null);
+  const candList4 = await reqJson('/api/exam/exams', { cookie: aliceCookie });
+  assert.equal(candList4.data.exams.some((e) => e.id === examId), true);
+});

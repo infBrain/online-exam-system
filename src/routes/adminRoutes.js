@@ -36,7 +36,7 @@ const {
   deleteRecordsBatch,
   logSecurityEvent
 } = require('../storage');
-const { validateAndNormalizeExamPayload } = require('../grader');
+const { validateAndNormalizeExamPayload, getExamPublishStatus } = require('../grader');
 const { generateScoreExcel } = require('../excelExporter');
 const { sweepExpiredDrafts, scheduleNextAutoSubmit } = require('../autoSubmit');
 
@@ -226,6 +226,8 @@ router.get('/api/admin/exams', (req, res) => {
       maxAttempts: Number(exam.maxAttempts) || 0,
       allowRetake: exam.allowRetake,
       enabled: exam.enabled,
+      publishAt: exam.publishAt || null,
+      publishStatus: getExamPublishStatus(exam),
       questionCount: exam.questionCount,
       submissionCount: recs.length,
       participantCount: participants,
@@ -323,10 +325,21 @@ router.patch('/api/admin/exams/:examId', (req, res) => {
   if (req.body.enabled !== undefined) {
     exam.enabled = Boolean(req.body.enabled);
   }
+  if (req.body.publishAt !== undefined) {
+    if (req.body.publishAt === null || String(req.body.publishAt).trim() === '') {
+      exam.publishAt = null;
+    } else {
+      const parsedPub = new Date(req.body.publishAt);
+      if (Number.isNaN(parsedPub.getTime())) {
+        return res.status(400).json({ error: '定时发布时间格式无效' });
+      }
+      exam.publishAt = parsedPub.toISOString();
+    }
+  }
   exam.updatedAt = new Date().toISOString();
 
   updateExam(exam);
-  return res.json({ exam });
+  return res.json({ exam: { ...exam, publishStatus: getExamPublishStatus(exam) } });
 });
 
 // Batch delete exams

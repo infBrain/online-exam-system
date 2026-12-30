@@ -17,7 +17,8 @@
 | `passingScore` | `number` | 否 | 总分的 60% | 及格分数线，支持最多 2 位小数，须满足 `0 <= passingScore <= 试卷总分`。 |
 | `maxAttempts` | `number` | 否 | `0` | 每人最多可作答次数（`0` ~ `999`）；`0` 表示不限次数，`1` 表示仅限 1 次，`3` 表示最多作答 3 次。 |
 | `allowRetake` | `boolean` | 否 | `true` | 兼容旧字段：未填写 `maxAttempts` 时生效；设为 `false` 等价于 `maxAttempts: 1`。 |
-| `enabled` | `boolean` | 否 | `true` | 导入后是否立即发布给考生。设为 `false` 时处于「已停用」状态，考生端不可见，可后续在后台开启。 |
+| `enabled` | `boolean` | 否 | `true` | 是否启用发布。设为 `false` 时处于「已停用」状态，考生端完全不可见。 |
+| `publishAt` | `string` | 否 | `null` | 定时发布时间（ISO 8601 格式，如 `"2026-12-30T14:00:00+08:00"`）。留空或早于当前时间表示立即发布；填写未来时间则处于「定时发布」状态，到点后自动对考生可见。 |
 | `questions` | `Array<Question>` | **是** | — | 题目列表，必须是非空数组（至少包含 1 道题）。 |
 
 > **说明**：试卷总分（`totalScore`）无需手动填写，系统会自动累加 `questions` 中每道题的 `score` 计算得出。

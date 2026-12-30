@@ -14,7 +14,7 @@ const {
   listUserRecords,
   findRecordById
 } = require('../storage');
-const { stripExamForCandidate } = require('../grader');
+const { stripExamForCandidate, isExamVisibleToCandidate } = require('../grader');
 const {
   buildAndSaveSubmission,
   finalizeExpiredDraft,
@@ -35,7 +35,7 @@ function countUsedAttempts(examRecords, resetAt) {
 router.get('/api/exam/exams', async (req, res) => {
   await sweepExpiredDrafts({ graceMs: 0, userId: req.user.id });
 
-  const exams = loadExamSummaries({ enabledOnly: true });
+  const exams = loadExamSummaries({ visibleOnly: true });
   const myRecords = listUserRecords(req.user.id);
   const draftExamIds = new Set(listUserDraftExamIds(req.user.id));
   const resetMap = listUserExamResets(req.user.id);
@@ -86,8 +86,11 @@ router.post('/api/exam/exams/:examId/start', async (req, res) => {
   if (!exam || !exam.enabled) {
     return res.status(404).json({ error: '试卷不存在或已下线' });
   }
-
   const nowMs = Date.now();
+  if (!isExamVisibleToCandidate(exam, nowMs)) {
+    return res.status(403).json({ error: '该试卷尚未到发布时间，请稍后再来作答' });
+  }
+
   let draft = loadDraft(req.user.id, exam.id);
 
   // If the candidate has an already-expired draft, finalize it immediately on the server
@@ -160,9 +163,12 @@ router.put('/api/exam/exams/:examId/draft', async (req, res) => {
   if (!exam || !exam.enabled) {
     return res.status(404).json({ error: '试卷不存在或已下线' });
   }
+  const nowMs = Date.now();
+  if (!isExamVisibleToCandidate(exam, nowMs)) {
+    return res.status(403).json({ error: '该试卷尚未到发布时间' });
+  }
 
   let draft = loadDraft(req.user.id, exam.id);
-  const nowMs = Date.now();
 
   // Reject late draft writes after deadline (+3s network tolerance) and finalize saved draft
   if (draft && draft.expiresAt && new Date(draft.expiresAt).getTime() + 3000 < nowMs) {
@@ -238,6 +244,11 @@ router.post('/api/exam/exams/:examId/submit', async (req, res) => {
   }
 
   const claimedDraft = claimDraft(req.user.id, exam.id);
+
+  // Prevent submitting directly to an unpublished or not-yet-published exam without an active draft
+  if (!claimedDraft && !isExamVisibleToCandidate(exam)) {
+    return res.status(403).json({ error: '该试卷未发布或尚未到发布时间，无法交卷' });
+  }
 
   // If no draft was found on a timeout submit: either already auto-submitted OR cleared by admin reset
   if (!claimedDraft && submitReason === 'timeout') {

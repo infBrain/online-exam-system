@@ -83,6 +83,15 @@ function validateAndNormalizeExamPayload(payload) {
   const allowRetake = maxAttempts !== 1;
   const enabled = payload.enabled !== undefined ? Boolean(payload.enabled) : true;
 
+  let publishAt = null;
+  if (payload.publishAt !== undefined && payload.publishAt !== null && String(payload.publishAt).trim() !== '') {
+    const parsedPub = new Date(payload.publishAt);
+    if (Number.isNaN(parsedPub.getTime())) {
+      throw new Error('publishAt 必须是有效的日期时间格式（例如：2026-12-30T14:00:00+08:00）');
+    }
+    publishAt = parsedPub.toISOString();
+  }
+
   if (!Array.isArray(payload.questions) || payload.questions.length === 0) {
     throw new Error('questions 必须是非空数组');
   }
@@ -202,6 +211,7 @@ function validateAndNormalizeExamPayload(payload) {
     maxAttempts,
     allowRetake,
     enabled,
+    publishAt,
     createdAt: now,
     updatedAt: now,
     questions
@@ -219,6 +229,7 @@ function stripExamForCandidate(exam) {
     maxAttempts: Number(exam.maxAttempts) || 0,
     allowRetake: exam.allowRetake,
     enabled: exam.enabled,
+    publishAt: exam.publishAt || null,
     questionCount: exam.questions.length,
     questions: exam.questions.map((q) => ({
       id: q.id,
@@ -312,8 +323,27 @@ function gradeSubmission(exam, answersMap = {}, flaggedIds = []) {
   };
 }
 
+function isExamVisibleToCandidate(exam, nowMs = Date.now()) {
+  if (!exam || !exam.enabled) return false;
+  if (!exam.publishAt) return true;
+  const pubMs = new Date(exam.publishAt).getTime();
+  if (!Number.isFinite(pubMs)) return true;
+  return nowMs >= pubMs;
+}
+
+function getExamPublishStatus(exam, nowMs = Date.now()) {
+  if (!exam || !exam.enabled) return 'disabled';
+  if (exam.publishAt) {
+    const pubMs = new Date(exam.publishAt).getTime();
+    if (Number.isFinite(pubMs) && nowMs < pubMs) return 'scheduled';
+  }
+  return 'published';
+}
+
 module.exports = {
   validateAndNormalizeExamPayload,
   stripExamForCandidate,
+  isExamVisibleToCandidate,
+  getExamPublishStatus,
   gradeSubmission
 };

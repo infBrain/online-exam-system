@@ -429,7 +429,13 @@
           <div style="font-size:12px;color:var(--text-muted);">${exam.maxAttempts > 0 ? `限 ${exam.maxAttempts} 次` : '不限次数'}</div>
         </td>
         <td class="tabular">${exam.participantCount} 人 / ${exam.submissionCount} 次</td>
-        <td>${exam.enabled ? '<span class="badge badge-success">已发布</span>' : '<span class="badge badge-neutral">已停用</span>'}</td>
+        <td>${
+          exam.publishStatus === 'disabled' || !exam.enabled
+            ? '<span class="badge badge-neutral">已停用</span>'
+            : exam.publishStatus === 'scheduled'
+              ? `<span class="badge badge-warning">定时发布</span><div style="font-size:11.5px;color:var(--text-muted);margin-top:3px;" class="tabular">${escapeHtml(formatDateTime(exam.publishAt))}</div>`
+              : '<span class="badge badge-success">已发布</span>'
+        }</td>
         <td>
           <div class="table-actions">
             <button type="button" class="btn btn-secondary btn-sm" data-preview-exam="${escapeHtml(exam.id)}">预览</button>
@@ -533,7 +539,8 @@
               <tr><td><code>passingScore</code></td><td>number</td><td>否</td><td>总分 60%</td><td>及格分数线，须满足 <code>0 &lt;= passingScore &lt;= 总分</code>（总分由各题 <code>score</code> 自动求和）。</td></tr>
               <tr><td><code>maxAttempts</code></td><td>number</td><td>否</td><td><code>0</code></td><td>每人最多可作答次数（0 ~ 999）；<code>0</code> 表示不限次数，<code>1</code> 表示仅限 1 次，<code>3</code> 表示最多作答 3 次。</td></tr>
               <tr><td><code>allowRetake</code></td><td>boolean</td><td>否</td><td><code>true</code></td><td>兼容旧字段：未填 <code>maxAttempts</code> 时生效（<code>false</code> 等价于 <code>maxAttempts: 1</code>）。</td></tr>
-              <tr><td><code>enabled</code></td><td>boolean</td><td>否</td><td><code>true</code></td><td>导入后是否立即发布给考生可见。</td></tr>
+              <tr><td><code>enabled</code></td><td>boolean</td><td>否</td><td><code>true</code></td><td>是否启用发布；<code>false</code> 时考生完全不可见。</td></tr>
+              <tr><td><code>publishAt</code></td><td>string</td><td>否</td><td><code>null</code></td><td>定时发布时间（ISO 8601 格式，如 <code>2026-12-30T14:00:00+08:00</code>）；留空表示立即发布，填写未来时间则到点后自动对考生可见。</td></tr>
               <tr><td><code>id</code></td><td>string</td><td>否</td><td>自动生成</td><td>试卷 ID（仅限字母/数字/下划线/短横线）；若重复会自动加随机后缀防覆盖。</td></tr>
             </tbody>
           </table>
@@ -617,9 +624,23 @@
     }
   }
 
+  function toDateTimeLocalValue(iso) {
+    const d = iso ? new Date(iso) : new Date(Date.now() + 60 * 60 * 1000);
+    if (Number.isNaN(d.getTime())) return '';
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
   function openEditExamModal(examId) {
     const exam = state.exams.find((e) => e.id === examId);
     if (!exam) return;
+    const initialMode = !exam.enabled
+      ? 'disabled'
+      : (exam.publishStatus === 'scheduled' ? 'scheduled' : 'immediate');
+    const initialPublishVal = initialMode === 'scheduled'
+      ? toDateTimeLocalValue(exam.publishAt)
+      : toDateTimeLocalValue(null);
+
     openModal({
       title: '编辑试卷设置',
       bodyHtml: `
@@ -647,8 +668,18 @@
           <input id="edit-exam-max-attempts" class="form-input" type="number" min="0" max="999" step="1" value="${Number(exam.maxAttempts) || 0}">
           <span class="form-hint">填 0 表示不限次数；填 1 表示仅限 1 次；填 2 表示每人最多作答 2 次。可在“用户管理”中为单个用户重置次数。</span>
         </div>
-        <div style="display:flex;gap:18px;margin-top:4px;">
-          <label class="checkbox-label"><input id="edit-exam-enabled" type="checkbox" ${exam.enabled ? 'checked' : ''}> 已发布（考生可见）</label>
+        <div class="form-group">
+          <label class="form-label" for="edit-exam-publish-mode">发布方式（考生可见性）</label>
+          <select id="edit-exam-publish-mode" class="form-select">
+            <option value="immediate" ${initialMode === 'immediate' ? 'selected' : ''}>立即发布（考生立即可见）</option>
+            <option value="scheduled" ${initialMode === 'scheduled' ? 'selected' : ''}>定时发布（到达设定时间后自动对考生可见）</option>
+            <option value="disabled" ${initialMode === 'disabled' ? 'selected' : ''}>已停用 / 暂不发布（考生不可见）</option>
+          </select>
+        </div>
+        <div id="edit-exam-publish-at-wrap" class="form-group ${initialMode === 'scheduled' ? '' : 'hidden'}">
+          <label class="form-label" for="edit-exam-publish-at">定时发布时间</label>
+          <input id="edit-exam-publish-at" class="form-input" type="datetime-local" value="${escapeHtml(initialPublishVal)}">
+          <span class="form-hint">到达该时间前，考生大厅不展示该试卷且无法开考；到点后自动对考生可见，无需人工操作。</span>
         </div>
       `,
       footerHtml: `
@@ -656,7 +687,43 @@
         <button type="button" class="btn btn-primary" id="btn-save-exam-edit">保存设置</button>
       `
     });
+
+    const modeSelect = document.getElementById('edit-exam-publish-mode');
+    const publishWrap = document.getElementById('edit-exam-publish-at-wrap');
+    const publishInput = document.getElementById('edit-exam-publish-at');
+    modeSelect.addEventListener('change', () => {
+      const isScheduled = modeSelect.value === 'scheduled';
+      publishWrap.classList.toggle('hidden', !isScheduled);
+      if (isScheduled && !publishInput.value) {
+        publishInput.value = toDateTimeLocalValue(null);
+      }
+    });
+
     document.getElementById('btn-save-exam-edit').addEventListener('click', async () => {
+      const errEl = document.getElementById('modal-form-error');
+      errEl.classList.add('hidden');
+      const mode = modeSelect.value;
+      let enabled = true;
+      let publishAt = null;
+      if (mode === 'disabled') {
+        enabled = false;
+        publishAt = null;
+      } else if (mode === 'scheduled') {
+        if (!publishInput.value) {
+          errEl.textContent = '请选择定时发布时间';
+          errEl.classList.remove('hidden');
+          return;
+        }
+        const parsed = new Date(publishInput.value);
+        if (Number.isNaN(parsed.getTime())) {
+          errEl.textContent = '定时发布时间格式无效';
+          errEl.classList.remove('hidden');
+          return;
+        }
+        enabled = true;
+        publishAt = parsed.toISOString();
+      }
+
       try {
         await apiFetch(`/api/admin/exams/${encodeURIComponent(exam.id)}`, {
           method: 'PATCH',
@@ -666,16 +733,16 @@
             passingScore: Number(document.getElementById('edit-exam-pass').value),
             durationMinutes: Number(document.getElementById('edit-exam-duration').value),
             maxAttempts: Number(document.getElementById('edit-exam-max-attempts').value),
-            enabled: document.getElementById('edit-exam-enabled').checked
+            enabled,
+            publishAt
           }
         });
         closeModal();
         showToast('试卷设置已更新', 'success');
         await loadAdminExams();
       } catch (err) {
-        const el = document.getElementById('modal-form-error');
-        el.textContent = err.message;
-        el.classList.remove('hidden');
+        errEl.textContent = err.message;
+        errEl.classList.remove('hidden');
       }
     });
   }

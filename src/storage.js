@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS exams (
   max_attempts INTEGER NOT NULL DEFAULT 0,
   allow_retake INTEGER NOT NULL DEFAULT 1,
   enabled INTEGER NOT NULL DEFAULT 1,
+  publish_at TEXT,
   question_count INTEGER NOT NULL DEFAULT 0,
   questions_json TEXT NOT NULL,
   created_at TEXT NOT NULL,
@@ -123,6 +124,7 @@ const INDEXES = `
 CREATE INDEX IF NOT EXISTS idx_users_role_status ON users(role, status);
 CREATE INDEX IF NOT EXISTS idx_users_department ON users(department);
 CREATE INDEX IF NOT EXISTS idx_exams_enabled_sort ON exams(enabled, sort_order ASC, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_exams_visibility ON exams(enabled, publish_at, sort_order ASC, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
 CREATE INDEX IF NOT EXISTS idx_drafts_expires ON drafts(expires_at);
@@ -143,9 +145,9 @@ const INSERT_USER_SQL = `INSERT INTO users
 
 const INSERT_EXAM_SQL = `INSERT INTO exams
   (id, title, description, duration_minutes, total_score, passing_score, max_attempts, allow_retake, enabled,
-   question_count, questions_json, created_at, updated_at, sort_order)
+   publish_at, question_count, questions_json, created_at, updated_at, sort_order)
   VALUES (@id, @title, @description, @durationMinutes, @totalScore, @passingScore, @maxAttempts, @allowRetake, @enabled,
-   @questionCount, @questionsJson, @createdAt, @updatedAt, @sortOrder)`;
+   @publishAt, @questionCount, @questionsJson, @createdAt, @updatedAt, @sortOrder)`;
 
 const UPSERT_DRAFT_SQL = `INSERT INTO drafts
   (user_id, exam_id, started_at, expires_at, answers_json, flagged_json, current_index, updated_at)
@@ -171,7 +173,7 @@ const RECORD_SUMMARY_COLS = `record_id, user_id, username, display_name, departm
   flagged_count, accuracy, duration_seconds, submit_reason, started_at, submitted_at`;
 
 const EXAM_SUMMARY_COLS = `id, title, description, duration_minutes, total_score, passing_score,
-  max_attempts, allow_retake, enabled, question_count, created_at, updated_at`;
+  max_attempts, allow_retake, enabled, publish_at, question_count, created_at, updated_at`;
 
 function getTableColumns(d, tableName) {
   return new Set(d.prepare(`PRAGMA table_info(${tableName})`).all().map((c) => c.name));
@@ -203,10 +205,13 @@ function migrateSchemaIfNeeded(d) {
     })();
   }
 
-  // 2b. Add exams.max_attempts if upgrading from an older schema
+  // 2b. Add exams.max_attempts & publish_at if upgrading from an older schema
   if (!examCols.has('max_attempts')) {
     d.exec('ALTER TABLE exams ADD COLUMN max_attempts INTEGER NOT NULL DEFAULT 0');
     d.exec('UPDATE exams SET max_attempts = CASE WHEN allow_retake = 0 THEN 1 ELSE 0 END');
+  }
+  if (!examCols.has('publish_at')) {
+    d.exec('ALTER TABLE exams ADD COLUMN publish_at TEXT');
   }
 
   // 3. Normalize records table: split payload_json -> details_json / answers_json / flagged_json & drop saved_file
@@ -344,6 +349,7 @@ function rowToExamSummary(r) {
     maxAttempts: Number(r.max_attempts) || 0,
     allowRetake: Boolean(r.allow_retake),
     enabled: Boolean(r.enabled),
+    publishAt: r.publish_at || null,
     questionCount: r.question_count,
     createdAt: r.created_at,
     updatedAt: r.updated_at
@@ -443,6 +449,7 @@ function examParams(exam, sortOrder) {
     maxAttempts,
     allowRetake: maxAttempts !== 1 ? 1 : 0,
     enabled: exam.enabled ? 1 : 0,
+    publishAt: exam.publishAt || null,
     questionCount: questions.length,
     questionsJson: JSON.stringify(questions),
     createdAt: exam.createdAt || now,
@@ -605,17 +612,41 @@ function countExams() {
   return getDb().prepare('SELECT COUNT(*) AS c FROM exams').get().c;
 }
 
-function loadExamSummaries({ enabledOnly = false } = {}) {
+function loadExamSummaries({ enabledOnly = false, visibleOnly = false } = {}) {
+  const d = getDb();
+  if (visibleOnly) {
+    const nowIso = new Date().toISOString();
+    return d
+      .prepare(
+        `SELECT ${EXAM_SUMMARY_COLS} FROM exams
+         WHERE enabled = 1 AND (publish_at IS NULL OR publish_at <= ?)
+         ORDER BY sort_order ASC, created_at DESC`
+      )
+      .all(nowIso)
+      .map(rowToExamSummary);
+  }
   const where = enabledOnly ? 'WHERE enabled = 1' : '';
-  return getDb()
+  return d
     .prepare(`SELECT ${EXAM_SUMMARY_COLS} FROM exams ${where} ORDER BY sort_order ASC, created_at DESC`)
     .all()
     .map(rowToExamSummary);
 }
 
-function loadExams({ enabledOnly = false } = {}) {
+function loadExams({ enabledOnly = false, visibleOnly = false } = {}) {
+  const d = getDb();
+  if (visibleOnly) {
+    const nowIso = new Date().toISOString();
+    return d
+      .prepare(
+        `SELECT * FROM exams
+         WHERE enabled = 1 AND (publish_at IS NULL OR publish_at <= ?)
+         ORDER BY sort_order ASC, created_at DESC`
+      )
+      .all(nowIso)
+      .map(rowToExam);
+  }
   const where = enabledOnly ? 'WHERE enabled = 1' : '';
-  return getDb()
+  return d
     .prepare(`SELECT * FROM exams ${where} ORDER BY sort_order ASC, created_at DESC`)
     .all()
     .map(rowToExam);
@@ -638,7 +669,7 @@ function updateExam(exam) {
   getDb()
     .prepare(`UPDATE exams SET title = @title, description = @description, duration_minutes = @durationMinutes,
       total_score = @totalScore, passing_score = @passingScore, max_attempts = @maxAttempts,
-      allow_retake = @allowRetake, enabled = @enabled,
+      allow_retake = @allowRetake, enabled = @enabled, publish_at = @publishAt,
       question_count = @questionCount, questions_json = @questionsJson, updated_at = @updatedAt WHERE id = @id`)
     .run(rest);
 }
