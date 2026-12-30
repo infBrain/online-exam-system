@@ -26,6 +26,7 @@ const {
   updateExam,
   deleteExam,
   deleteExamsBatch,
+  clampExamDraftsExpiresAt,
   listAllRecords,
   listUserRecords,
   listUserDrafts,
@@ -36,7 +37,7 @@ const {
   deleteRecordsBatch,
   logSecurityEvent
 } = require('../storage');
-const { validateAndNormalizeExamPayload, getExamPublishStatus } = require('../grader');
+const { validateAndNormalizeExamPayload, getExamPublishStatus, isExamClosed } = require('../grader');
 const { generateScoreExcel } = require('../excelExporter');
 const { sweepExpiredDrafts, scheduleNextAutoSubmit } = require('../autoSubmit');
 const { getTimeSyncStatus, syncTimeNow } = require('../timeSync');
@@ -239,6 +240,8 @@ router.get('/api/admin/exams', (req, res) => {
       allowRetake: exam.allowRetake,
       enabled: exam.enabled,
       publishAt: exam.publishAt || null,
+      closeAt: exam.closeAt || null,
+      isClosed: isExamClosed(exam),
       publishStatus: getExamPublishStatus(exam),
       questionCount: exam.questionCount,
       submissionCount: recs.length,
@@ -348,10 +351,28 @@ router.patch('/api/admin/exams/:examId', (req, res) => {
       exam.publishAt = parsedPub.toISOString();
     }
   }
+  if (req.body.closeAt !== undefined) {
+    if (req.body.closeAt === null || String(req.body.closeAt).trim() === '') {
+      exam.closeAt = null;
+    } else {
+      const parsedClose = new Date(req.body.closeAt);
+      if (Number.isNaN(parsedClose.getTime())) {
+        return res.status(400).json({ error: '开放截止时间格式无效' });
+      }
+      exam.closeAt = parsedClose.toISOString();
+    }
+  }
+  if (exam.publishAt && exam.closeAt && new Date(exam.closeAt).getTime() <= new Date(exam.publishAt).getTime()) {
+    return res.status(400).json({ error: '开放截止时间必须晚于定时发布时间' });
+  }
   exam.updatedAt = new Date().toISOString();
 
   updateExam(exam);
-  return res.json({ exam: { ...exam, publishStatus: getExamPublishStatus(exam) } });
+  if (exam.closeAt) {
+    const clamped = clampExamDraftsExpiresAt(exam.id, exam.closeAt);
+    if (clamped > 0) scheduleNextAutoSubmit();
+  }
+  return res.json({ exam: { ...exam, isClosed: isExamClosed(exam), publishStatus: getExamPublishStatus(exam) } });
 });
 
 // Batch delete exams

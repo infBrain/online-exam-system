@@ -93,6 +93,18 @@ function validateAndNormalizeExamPayload(payload) {
     publishAt = parsedPub.toISOString();
   }
 
+  let closeAt = null;
+  if (payload.closeAt !== undefined && payload.closeAt !== null && String(payload.closeAt).trim() !== '') {
+    const parsedClose = new Date(payload.closeAt);
+    if (Number.isNaN(parsedClose.getTime())) {
+      throw new Error('closeAt 必须是有效的日期时间格式（例如：2026-12-30T18:00:00+08:00）');
+    }
+    closeAt = parsedClose.toISOString();
+  }
+  if (publishAt && closeAt && new Date(closeAt).getTime() <= new Date(publishAt).getTime()) {
+    throw new Error('开放截止时间 closeAt 必须晚于定时发布时间 publishAt');
+  }
+
   if (!Array.isArray(payload.questions) || payload.questions.length === 0) {
     throw new Error('questions 必须是非空数组');
   }
@@ -213,6 +225,7 @@ function validateAndNormalizeExamPayload(payload) {
     allowRetake,
     enabled,
     publishAt,
+    closeAt,
     createdAt: now,
     updatedAt: now,
     questions
@@ -231,6 +244,7 @@ function stripExamForCandidate(exam) {
     allowRetake: exam.allowRetake,
     enabled: exam.enabled,
     publishAt: exam.publishAt || null,
+    closeAt: exam.closeAt || null,
     questionCount: exam.questions.length,
     questions: exam.questions.map((q) => ({
       id: q.id,
@@ -332,12 +346,20 @@ function isExamVisibleToCandidate(exam, nowMs = getNowMs()) {
   return nowMs >= pubMs;
 }
 
+function isExamClosed(exam, nowMs = getNowMs()) {
+  if (!exam || !exam.closeAt) return false;
+  const closeMs = new Date(exam.closeAt).getTime();
+  if (!Number.isFinite(closeMs)) return false;
+  return nowMs >= closeMs;
+}
+
 function getExamPublishStatus(exam, nowMs = getNowMs()) {
   if (!exam || !exam.enabled) return 'disabled';
   if (exam.publishAt) {
     const pubMs = new Date(exam.publishAt).getTime();
     if (Number.isFinite(pubMs) && nowMs < pubMs) return 'scheduled';
   }
+  if (isExamClosed(exam, nowMs)) return 'closed';
   return 'published';
 }
 
@@ -345,6 +367,7 @@ module.exports = {
   validateAndNormalizeExamPayload,
   stripExamForCandidate,
   isExamVisibleToCandidate,
+  isExamClosed,
   getExamPublishStatus,
   gradeSubmission
 };

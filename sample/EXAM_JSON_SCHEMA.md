@@ -19,6 +19,7 @@
 | `allowRetake` | `boolean` | 否 | `true` | 兼容旧字段：未填写 `maxAttempts` 时生效；设为 `false` 等价于 `maxAttempts: 1`。 |
 | `enabled` | `boolean` | 否 | `true` | 是否启用发布。设为 `false` 时处于「已停用」状态，考生端完全不可见。 |
 | `publishAt` | `string` | 否 | `null` | 定时发布时间（ISO 8601 格式，如 `"2026-12-30T14:00:00+08:00"`）。留空或早于当前时间表示立即发布；填写未来时间则处于「定时发布」状态，到点后自动对考生可见。 |
+| `closeAt` | `string` | 否 | `null` | 开放截止时间（ISO 8601 格式，如 `"2026-12-31T23:59:00+08:00"`）。留空表示长期开放；截止后考生大厅仍显示试卷信息（未作答保持「未作答」状态），但无法再开始作答；若与 `publishAt` 同时设置，必须晚于 `publishAt`。 |
 | `questions` | `Array<Question>` | **是** | — | 题目列表，必须是非空数组（至少包含 1 道题）。 |
 
 > **说明**：试卷总分（`totalScore`）无需手动填写，系统会自动累加 `questions` 中每道题的 `score` 计算得出。

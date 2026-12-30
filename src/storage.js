@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS exams (
   allow_retake INTEGER NOT NULL DEFAULT 1,
   enabled INTEGER NOT NULL DEFAULT 1,
   publish_at TEXT,
+  close_at TEXT,
   question_count INTEGER NOT NULL DEFAULT 0,
   questions_json TEXT NOT NULL,
   created_at TEXT NOT NULL,
@@ -146,9 +147,9 @@ const INSERT_USER_SQL = `INSERT INTO users
 
 const INSERT_EXAM_SQL = `INSERT INTO exams
   (id, title, description, duration_minutes, total_score, passing_score, max_attempts, allow_retake, enabled,
-   publish_at, question_count, questions_json, created_at, updated_at, sort_order)
+   publish_at, close_at, question_count, questions_json, created_at, updated_at, sort_order)
   VALUES (@id, @title, @description, @durationMinutes, @totalScore, @passingScore, @maxAttempts, @allowRetake, @enabled,
-   @publishAt, @questionCount, @questionsJson, @createdAt, @updatedAt, @sortOrder)`;
+   @publishAt, @closeAt, @questionCount, @questionsJson, @createdAt, @updatedAt, @sortOrder)`;
 
 const UPSERT_DRAFT_SQL = `INSERT INTO drafts
   (user_id, exam_id, started_at, expires_at, answers_json, flagged_json, current_index, updated_at)
@@ -174,7 +175,7 @@ const RECORD_SUMMARY_COLS = `record_id, user_id, username, display_name, departm
   flagged_count, accuracy, duration_seconds, submit_reason, started_at, submitted_at`;
 
 const EXAM_SUMMARY_COLS = `id, title, description, duration_minutes, total_score, passing_score,
-  max_attempts, allow_retake, enabled, publish_at, question_count, created_at, updated_at`;
+  max_attempts, allow_retake, enabled, publish_at, close_at, question_count, created_at, updated_at`;
 
 function getTableColumns(d, tableName) {
   return new Set(d.prepare(`PRAGMA table_info(${tableName})`).all().map((c) => c.name));
@@ -213,6 +214,9 @@ function migrateSchemaIfNeeded(d) {
   }
   if (!examCols.has('publish_at')) {
     d.exec('ALTER TABLE exams ADD COLUMN publish_at TEXT');
+  }
+  if (!examCols.has('close_at')) {
+    d.exec('ALTER TABLE exams ADD COLUMN close_at TEXT');
   }
 
   // 3. Normalize records table: split payload_json -> details_json / answers_json / flagged_json & drop saved_file
@@ -351,6 +355,7 @@ function rowToExamSummary(r) {
     allowRetake: Boolean(r.allow_retake),
     enabled: Boolean(r.enabled),
     publishAt: r.publish_at || null,
+    closeAt: r.close_at || null,
     questionCount: r.question_count,
     createdAt: r.created_at,
     updatedAt: r.updated_at
@@ -451,6 +456,7 @@ function examParams(exam, sortOrder) {
     allowRetake: maxAttempts !== 1 ? 1 : 0,
     enabled: exam.enabled ? 1 : 0,
     publishAt: exam.publishAt || null,
+    closeAt: exam.closeAt || null,
     questionCount: questions.length,
     questionsJson: JSON.stringify(questions),
     createdAt: exam.createdAt || now,
@@ -670,7 +676,7 @@ function updateExam(exam) {
   getDb()
     .prepare(`UPDATE exams SET title = @title, description = @description, duration_minutes = @durationMinutes,
       total_score = @totalScore, passing_score = @passingScore, max_attempts = @maxAttempts,
-      allow_retake = @allowRetake, enabled = @enabled, publish_at = @publishAt,
+      allow_retake = @allowRetake, enabled = @enabled, publish_at = @publishAt, close_at = @closeAt,
       question_count = @questionCount, questions_json = @questionsJson, updated_at = @updatedAt WHERE id = @id`)
     .run(rest);
 }
@@ -689,6 +695,13 @@ function deleteExamsBatch(examIds) {
     }
     return deleted;
   })(examIds);
+}
+
+function clampExamDraftsExpiresAt(examId, closeAtIso) {
+  if (!closeAtIso) return 0;
+  return getDb()
+    .prepare('UPDATE drafts SET expires_at = ? WHERE exam_id = ? AND expires_at > ?')
+    .run(closeAtIso, String(examId), closeAtIso).changes;
 }
 
 // ---------- Sessions (token hashes only) ----------
@@ -982,6 +995,7 @@ module.exports = {
   updateExam,
   deleteExam,
   deleteExamsBatch,
+  clampExamDraftsExpiresAt,
   createSessionRecord,
   findSessionByTokenHash,
   deleteSessionByTokenHash,

@@ -433,8 +433,10 @@
           exam.publishStatus === 'disabled' || !exam.enabled
             ? '<span class="badge badge-neutral">已停用</span>'
             : exam.publishStatus === 'scheduled'
-              ? `<span class="badge badge-warning">定时发布</span><div style="font-size:11.5px;color:var(--text-muted);margin-top:3px;" class="tabular">${escapeHtml(formatDateTime(exam.publishAt))}</div>`
-              : '<span class="badge badge-success">已发布</span>'
+              ? `<span class="badge badge-warning">定时发布</span><div style="font-size:11.5px;color:var(--text-muted);margin-top:3px;" class="tabular">${escapeHtml(formatDateTime(exam.publishAt))}</div>${exam.closeAt ? `<div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;" class="tabular">截止：${escapeHtml(formatDateTime(exam.closeAt))}</div>` : ''}`
+              : exam.publishStatus === 'closed'
+                ? `<span class="badge badge-danger">已截止</span><div style="font-size:11.5px;color:var(--text-muted);margin-top:3px;" class="tabular">${escapeHtml(formatDateTime(exam.closeAt))}</div>`
+                : `<span class="badge badge-success">已发布</span>${exam.closeAt ? `<div style="font-size:11.5px;color:var(--text-muted);margin-top:3px;" class="tabular">截止：${escapeHtml(formatDateTime(exam.closeAt))}</div>` : ''}`
         }</td>
         <td>
           <div class="table-actions">
@@ -541,6 +543,7 @@
               <tr><td><code>allowRetake</code></td><td>boolean</td><td>否</td><td><code>true</code></td><td>兼容旧字段：未填 <code>maxAttempts</code> 时生效（<code>false</code> 等价于 <code>maxAttempts: 1</code>）。</td></tr>
               <tr><td><code>enabled</code></td><td>boolean</td><td>否</td><td><code>true</code></td><td>是否启用发布；<code>false</code> 时考生完全不可见。</td></tr>
               <tr><td><code>publishAt</code></td><td>string</td><td>否</td><td><code>null</code></td><td>定时发布时间（ISO 8601 格式，如 <code>2026-12-30T14:00:00+08:00</code>）；留空表示立即发布，填写未来时间则到点后自动对考生可见。</td></tr>
+              <tr><td><code>closeAt</code></td><td>string</td><td>否</td><td><code>null</code></td><td>开放截止时间（ISO 8601 格式，如 <code>2026-12-31T23:59:00+08:00</code>）；留空表示长期开放。截止后考生仍可见试卷信息（未作答保持“未作答”），但无法开始作答；若与 <code>publishAt</code> 同时填写则必须晚于发布时间。</td></tr>
               <tr><td><code>id</code></td><td>string</td><td>否</td><td>自动生成</td><td>试卷 ID（仅限字母/数字/下划线/短横线）；若重复会自动加随机后缀防覆盖。</td></tr>
             </tbody>
           </table>
@@ -640,6 +643,7 @@
     const initialPublishVal = initialMode === 'scheduled'
       ? toDateTimeLocalValue(exam.publishAt)
       : toDateTimeLocalValue(null);
+    const initialCloseVal = exam.closeAt ? toDateTimeLocalValue(exam.closeAt) : '';
 
     openModal({
       title: '编辑试卷设置',
@@ -680,10 +684,18 @@
           <label class="form-label" for="edit-exam-publish-at">定时发布时间</label>
           <input id="edit-exam-publish-at" class="form-input" type="datetime-local" value="${escapeHtml(initialPublishVal)}">
           <span class="form-hint">到达该时间前，考生大厅不展示该试卷且无法开考；到点后自动对考生可见，无需人工操作。</span>
-          <div style="margin-top:8px;padding:8px 10px;border:1px solid var(--border-color);border-radius:var(--radius-sm);background:var(--bg-canvas);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--text-secondary);">
-            <span id="edit-exam-time-status" class="tabular">正在获取服务端校时状态...</span>
-            <button type="button" id="btn-sync-server-time" class="btn btn-secondary btn-sm" style="padding:3px 9px;font-size:12px;">立即在线校时</button>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="edit-exam-close-at">开放截止时间（留空表示长期开放）</label>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <input id="edit-exam-close-at" class="form-input" type="datetime-local" value="${escapeHtml(initialCloseVal)}" style="flex:1;">
+            <button type="button" id="btn-clear-close-at" class="btn btn-secondary btn-sm">清空</button>
           </div>
+          <span class="form-hint">截止后，考生大厅仍展示试卷信息（未作答保持“未作答”状态），但无法再点击开始答题；已提交成绩仍可查看解析。</span>
+        </div>
+        <div style="margin-top:4px;padding:8px 10px;border:1px solid var(--border-color);border-radius:var(--radius-sm);background:var(--bg-canvas);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--text-secondary);">
+          <span id="edit-exam-time-status" class="tabular">正在获取服务端校时状态...</span>
+          <button type="button" id="btn-sync-server-time" class="btn btn-secondary btn-sm" style="padding:3px 9px;font-size:12px;">立即在线校时</button>
         </div>
       `,
       footerHtml: `
@@ -695,8 +707,14 @@
     const modeSelect = document.getElementById('edit-exam-publish-mode');
     const publishWrap = document.getElementById('edit-exam-publish-at-wrap');
     const publishInput = document.getElementById('edit-exam-publish-at');
+    const closeInput = document.getElementById('edit-exam-close-at');
+    const clearCloseBtn = document.getElementById('btn-clear-close-at');
     const timeStatusEl = document.getElementById('edit-exam-time-status');
     const syncTimeBtn = document.getElementById('btn-sync-server-time');
+
+    clearCloseBtn.addEventListener('click', () => {
+      closeInput.value = '';
+    });
 
     function renderTimeSyncInfo(st) {
       if (!timeStatusEl) return;
@@ -766,6 +784,22 @@
         publishAt = parsed.toISOString();
       }
 
+      let closeAt = null;
+      if (closeInput.value) {
+        const parsedClose = new Date(closeInput.value);
+        if (Number.isNaN(parsedClose.getTime())) {
+          errEl.textContent = '开放截止时间格式无效';
+          errEl.classList.remove('hidden');
+          return;
+        }
+        if (publishAt && parsedClose.getTime() <= new Date(publishAt).getTime()) {
+          errEl.textContent = '开放截止时间必须晚于定时发布时间';
+          errEl.classList.remove('hidden');
+          return;
+        }
+        closeAt = parsedClose.toISOString();
+      }
+
       try {
         await apiFetch(`/api/admin/exams/${encodeURIComponent(exam.id)}`, {
           method: 'PATCH',
@@ -776,7 +810,8 @@
             durationMinutes: Number(document.getElementById('edit-exam-duration').value),
             maxAttempts: Number(document.getElementById('edit-exam-max-attempts').value),
             enabled,
-            publishAt
+            publishAt,
+            closeAt
           }
         });
         closeModal();

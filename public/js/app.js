@@ -237,16 +237,24 @@
 
       const maxAttempts = Number(exam.maxAttempts) || 0;
       const usedAttempts = Number(exam.usedAttempts) || 0;
-      const canStart = exam.canStart !== undefined ? Boolean(exam.canStart) : (exam.hasDraft || exam.allowRetake || exam.attemptCount === 0);
+      const isClosed = Boolean(exam.isClosed);
+      const canStart = exam.canStart !== undefined
+        ? Boolean(exam.canStart)
+        : (!isClosed && (exam.hasDraft || exam.allowRetake || exam.attemptCount === 0));
 
-      if (exam.hasDraft) {
+      if (exam.hasDraft && !isClosed) {
         badge = '<span class="badge badge-warning">答题中</span>';
         actionLabel = '继续答题';
+      } else if (isClosed && exam.attemptCount === 0) {
+        // After open deadline, unattempted exams stay visible with "未作答" badge and disabled button
+        badge = '<span class="badge badge-neutral">未作答</span>';
+        actionLabel = '已截止';
+        btnClass = 'btn-secondary';
       } else if (!canStart) {
         badge = exam.everPassed
           ? '<span class="badge badge-success">已通过</span>'
           : '<span class="badge badge-danger">未通过</span>';
-        actionLabel = exam.latestRecordId ? '查看成绩' : '已达上限';
+        actionLabel = exam.latestRecordId ? '查看成绩' : (isClosed ? '已截止' : '已达上限');
         btnClass = 'btn-secondary';
       } else if (exam.attemptCount > 0) {
         badge = exam.everPassed
@@ -260,9 +268,12 @@
       const limitHint = maxAttempts > 0
         ? (canStart ? `限 ${maxAttempts} 次 · 剩余 ${Math.max(0, maxAttempts - usedAttempts)} 次` : `已达 ${maxAttempts} 次上限`)
         : '不限次数';
-      const lastText = exam.attemptCount > 0
-        ? `最高 ${exam.bestScore} 分 · ${limitHint}`
-        : `尚未提交 · ${limitHint}`;
+      const lastText = isClosed
+        ? (exam.attemptCount > 0 ? `最高 ${exam.bestScore} 分 · 已过截止时间` : '已过开放截止时间')
+        : (exam.attemptCount > 0 ? `最高 ${exam.bestScore} 分 · ${limitHint}` : `尚未提交 · ${limitHint}`);
+      const deadlineLine = exam.closeAt
+        ? `<div class="tabular" style="font-size:12px;color:${isClosed ? 'var(--danger)' : 'var(--text-muted)'};margin:-6px 0 12px;">${isClosed ? '已于 ' : '开放截止：'}${escapeHtml(formatDateTime(exam.closeAt))}${isClosed ? ' 截止' : ''}</div>`
+        : '';
 
       return `
         <article class="card exam-card">
@@ -271,6 +282,7 @@
             ${badge}
           </div>
           <p class="exam-card-desc">${escapeHtml(exam.description || '点击开始作答，交卷后自动评分并记录成绩。')}</p>
+          ${deadlineLine}
           <div class="exam-meta tabular">
             <div class="exam-meta-item">
               <div class="exam-meta-val">${exam.questionCount} 题</div>

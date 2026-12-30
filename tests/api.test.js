@@ -1216,3 +1216,132 @@ test('Online time calibration (Suning format): parses UTC+8 accurately and calib
   }
   assert.equal(getTimeSyncStatus().offsetMs, 0);
 });
+
+test('Exam open deadline (closeAt): visible after deadline with unattempted state, blocks start/submit, caps draft expiresAt', async () => {
+  const adminLogin = await reqJson('/api/admin/auth/login', {
+    method: 'POST',
+    body: { username: 'admin', password: 'admin123' }
+  });
+  assert.equal(adminLogin.status, 200);
+  const adminCookie = adminLogin.cookie;
+
+  const bobLogin = await reqJson('/api/auth/login', {
+    method: 'POST',
+    body: { username: 'bob', password: '123456' }
+  });
+  assert.equal(bobLogin.status, 200);
+  const bobCookie = bobLogin.cookie;
+
+  // 1. Upload with closeAt <= publishAt is rejected with 400
+  const tPub = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+  const tCloseBefore = new Date(Date.now() + 1 * 60 * 60 * 1000).toISOString();
+  const badUpload = await reqJson('/api/admin/exams/upload', {
+    method: 'POST',
+    cookie: adminCookie,
+    body: {
+      title: '非法截止卷',
+      durationMinutes: 30,
+      passingScore: 10,
+      publishAt: tPub,
+      closeAt: tCloseBefore,
+      questions: [{ id: 'dl-bad', type: 'judge', stem: '测试', answer: 'A', score: 10 }]
+    }
+  });
+  assert.equal(badUpload.status, 400);
+
+  // 2. Upload exam with closeAt 5 minutes in the future while durationMinutes=30 -> draft expiresAt must be capped at closeAt
+  const soonCloseIso = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+  const up = await reqJson('/api/admin/exams/upload', {
+    method: 'POST',
+    cookie: adminCookie,
+    body: {
+      title: '开放截止时间测试卷',
+      durationMinutes: 30,
+      passingScore: 10,
+      enabled: true,
+      closeAt: soonCloseIso,
+      questions: [{ id: 'dl-q1', type: 'judge', stem: '截止测试题', answer: 'A', score: 10 }]
+    }
+  });
+  assert.equal(up.status, 201);
+  const examId = up.data.exam.id;
+
+  const aliceLogin = await reqJson('/api/auth/login', {
+    method: 'POST',
+    body: { username: 'alice', password: '123456' }
+  });
+  const aliceCookie = aliceLogin.cookie;
+
+  // Alice starts before closeAt: draft expiresAt is capped to <= closeAt
+  const stAlice = await reqJson(`/api/exam/exams/${examId}/start`, { method: 'POST', cookie: aliceCookie });
+  assert.equal(stAlice.status, 200);
+  assert.ok(new Date(stAlice.data.draft.expiresAt).getTime() <= new Date(soonCloseIso).getTime() + 50);
+
+  // Alice submits before closeAt
+  const subAlice = await reqJson(`/api/exam/exams/${examId}/submit`, {
+    method: 'POST',
+    cookie: aliceCookie,
+    body: { answers: { 'dl-q1': 'A' }, startedAt: stAlice.data.draft.startedAt }
+  });
+  assert.equal(subAlice.status, 201);
+
+  // 3. Move closeAt into the past -> Bob (unattempted) STILL sees exam in lobby with isClosed=true, canStart=false, attemptCount=0
+  const pastCloseIso = new Date(Date.now() - 60 * 1000).toISOString();
+  const patchClosed = await reqJson(`/api/admin/exams/${examId}`, {
+    method: 'PATCH',
+    cookie: adminCookie,
+    body: { closeAt: pastCloseIso }
+  });
+  assert.equal(patchClosed.status, 200);
+  assert.equal(patchClosed.data.exam.publishStatus, 'closed');
+  assert.equal(patchClosed.data.exam.isClosed, true);
+
+  const adminExams = await reqJson('/api/admin/exams', { cookie: adminCookie });
+  const adminEntry = adminExams.data.exams.find((e) => e.id === examId);
+  assert.equal(adminEntry.publishStatus, 'closed');
+  assert.equal(adminEntry.closeAt, pastCloseIso);
+
+  const bobList = await reqJson('/api/exam/exams', { cookie: bobCookie });
+  const bobEntry = bobList.data.exams.find((e) => e.id === examId);
+  assert.ok(bobEntry, 'closed exam must still appear in candidate lobby');
+  assert.equal(bobEntry.isClosed, true);
+  assert.equal(bobEntry.canStart, false);
+  assert.equal(bobEntry.attemptCount, 0);
+  assert.equal(bobEntry.latestRecordId, null);
+
+  // Bob is blocked from starting or directly submitting
+  assert.equal((await reqJson(`/api/exam/exams/${examId}/start`, { method: 'POST', cookie: bobCookie })).status, 403);
+  assert.equal(
+    (await reqJson(`/api/exam/exams/${examId}/submit`, {
+      method: 'POST',
+      cookie: bobCookie,
+      body: { answers: { 'dl-q1': 'A' } }
+    })).status,
+    403
+  );
+
+  // Alice (who already submitted) cannot start a retake after closeAt, but can still view her record
+  const aliceList = await reqJson('/api/exam/exams', { cookie: aliceCookie });
+  const aliceEntry = aliceList.data.exams.find((e) => e.id === examId);
+  assert.equal(aliceEntry.isClosed, true);
+  assert.equal(aliceEntry.canStart, false);
+  assert.equal(aliceEntry.attemptCount, 1);
+  assert.ok(aliceEntry.latestRecordId);
+  assert.equal((await reqJson(`/api/exam/records/${aliceEntry.latestRecordId}`, { cookie: aliceCookie })).status, 200);
+
+  // 4. Clearing closeAt re-opens the exam for Bob
+  const patchOpen = await reqJson(`/api/admin/exams/${examId}`, {
+    method: 'PATCH',
+    cookie: adminCookie,
+    body: { closeAt: null }
+  });
+  assert.equal(patchOpen.status, 200);
+  assert.equal(patchOpen.data.exam.publishStatus, 'published');
+  assert.equal(patchOpen.data.exam.closeAt, null);
+
+  const bobList2 = await reqJson('/api/exam/exams', { cookie: bobCookie });
+  const bobEntry2 = bobList2.data.exams.find((e) => e.id === examId);
+  assert.equal(bobEntry2.isClosed, false);
+  assert.equal(bobEntry2.canStart, true);
+  assert.equal((await reqJson(`/api/exam/exams/${examId}/start`, { method: 'POST', cookie: bobCookie })).status, 200);
+});

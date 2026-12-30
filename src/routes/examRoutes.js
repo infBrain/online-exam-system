@@ -14,7 +14,7 @@ const {
   listUserRecords,
   findRecordById
 } = require('../storage');
-const { stripExamForCandidate, isExamVisibleToCandidate } = require('../grader');
+const { stripExamForCandidate, isExamVisibleToCandidate, isExamClosed } = require('../grader');
 const { getNowMs } = require('../timeSync');
 const {
   buildAndSaveSubmission,
@@ -40,6 +40,7 @@ router.get('/api/exam/exams', async (req, res) => {
   const myRecords = listUserRecords(req.user.id);
   const draftExamIds = new Set(listUserDraftExamIds(req.user.id));
   const resetMap = listUserExamResets(req.user.id);
+  const nowMs = getNowMs();
 
   const list = exams.map((exam) => {
     const attempts = myRecords.filter((r) => r.examId === exam.id);
@@ -48,7 +49,8 @@ router.get('/api/exam/exams', async (req, res) => {
     const maxAttempts = Number(exam.maxAttempts) || 0;
     const usedAttempts = countUsedAttempts(attempts, resetAt);
     const remainingAttempts = maxAttempts > 0 ? Math.max(0, maxAttempts - usedAttempts) : null;
-    const canStart = hasDraft || maxAttempts === 0 || usedAttempts < maxAttempts;
+    const closed = isExamClosed(exam, nowMs);
+    const canStart = !closed && (hasDraft || maxAttempts === 0 || usedAttempts < maxAttempts);
     const latest = attempts[0] || null;
     const bestScore = attempts.length > 0
       ? Math.max(...attempts.map((a) => a.score))
@@ -66,6 +68,8 @@ router.get('/api/exam/exams', async (req, res) => {
       allowRetake: maxAttempts !== 1,
       usedAttempts,
       remainingAttempts,
+      closeAt: exam.closeAt || null,
+      isClosed: closed,
       canStart,
       questionCount: exam.questionCount,
       hasDraft,
@@ -92,10 +96,12 @@ router.post('/api/exam/exams/:examId/start', async (req, res) => {
     return res.status(403).json({ error: '该试卷尚未到发布时间，请稍后再来作答' });
   }
 
+  const closed = isExamClosed(exam, nowMs);
   let draft = loadDraft(req.user.id, exam.id);
 
-  // If the candidate has an already-expired draft, finalize it immediately on the server
-  if (draft && draft.expiresAt && new Date(draft.expiresAt).getTime() <= nowMs) {
+  // If the candidate has an already-expired draft (or exam has passed closeAt), finalize it immediately on the server
+  const draftExpired = Boolean(draft && draft.expiresAt && new Date(draft.expiresAt).getTime() <= nowMs);
+  if (draft && (draftExpired || closed)) {
     const claimed = claimDraft(req.user.id, exam.id);
     if (claimed) {
       try {
@@ -109,6 +115,10 @@ router.post('/api/exam/exams/:examId/start', async (req, res) => {
       }
     }
     draft = null;
+  }
+
+  if (closed) {
+    return res.status(403).json({ error: '该试卷已过开放截止时间，无法继续作答' });
   }
 
   const myAttempts = listUserRecords(req.user.id).filter((r) => r.examId === exam.id);
@@ -131,11 +141,18 @@ router.post('/api/exam/exams/:examId/start', async (req, res) => {
 
   if (!draft) {
     const durationMs = exam.durationMinutes * 60 * 1000;
+    let expiresAtMs = nowMs + durationMs;
+    if (exam.closeAt) {
+      const closeMs = new Date(exam.closeAt).getTime();
+      if (Number.isFinite(closeMs) && closeMs < expiresAtMs) {
+        expiresAtMs = closeMs;
+      }
+    }
     draft = {
       userId: req.user.id,
       examId: exam.id,
       startedAt: new Date(nowMs).toISOString(),
-      expiresAt: new Date(nowMs + durationMs).toISOString(),
+      expiresAt: new Date(expiresAtMs).toISOString(),
       answers: {},
       flagged: [],
       currentIndex: 0,
@@ -171,8 +188,10 @@ router.put('/api/exam/exams/:examId/draft', async (req, res) => {
 
   let draft = loadDraft(req.user.id, exam.id);
 
-  // Reject late draft writes after deadline (+3s network tolerance) and finalize saved draft
-  if (draft && draft.expiresAt && new Date(draft.expiresAt).getTime() + 3000 < nowMs) {
+  // Reject late draft writes after deadline or exam closeAt (+3s network tolerance) and finalize saved draft
+  const draftExpired = Boolean(draft && draft.expiresAt && new Date(draft.expiresAt).getTime() + 3000 < nowMs);
+  const closedPastGrace = Boolean(exam.closeAt && new Date(exam.closeAt).getTime() + 3000 < nowMs);
+  if (draft && (draftExpired || closedPastGrace)) {
     const claimed = claimDraft(req.user.id, exam.id);
     let record = null;
     if (claimed) {
@@ -264,6 +283,11 @@ router.post('/api/exam/exams/:examId/submit', async (req, res) => {
         sessionReset: true
       });
     }
+  }
+
+  // Block direct submission without an active draft after exam open deadline
+  if (!claimedDraft && isExamClosed(exam)) {
+    return res.status(403).json({ error: '该试卷已过开放截止时间，无法交卷' });
   }
 
   const myAttempts = listUserRecords(req.user.id).filter((r) => r.examId === exam.id);
