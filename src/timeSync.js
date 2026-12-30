@@ -52,6 +52,22 @@ function getNowIso() {
   return new Date(getNowMs()).toISOString();
 }
 
+const BEIJING_OFFSET_MS = 8 * 60 * 60 * 1000;
+
+function formatBeijingDateTime(isoOrMs) {
+  if (isoOrMs === null || isoOrMs === undefined || isoOrMs === '') return '-';
+  const d = typeof isoOrMs === 'number' ? new Date(isoOrMs) : new Date(isoOrMs);
+  if (Number.isNaN(d.getTime())) return String(isoOrMs);
+  const bj = new Date(d.getTime() + BEIJING_OFFSET_MS);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${bj.getUTCFullYear()}-${pad(bj.getUTCMonth() + 1)}-${pad(bj.getUTCDate())} ${pad(bj.getUTCHours())}:${pad(bj.getUTCMinutes())}:${pad(bj.getUTCSeconds())}`;
+}
+
+function formatBeijingDate(isoOrMs) {
+  const full = formatBeijingDateTime(isoOrMs);
+  return full === '-' ? '' : full.slice(0, 10);
+}
+
 function getTimeSyncStatus() {
   const nowMs = getNowMs();
   return {
@@ -136,6 +152,8 @@ module.exports = {
   getNowMs,
   getNowDate,
   getNowIso,
+  formatBeijingDateTime,
+  formatBeijingDate,
   getTimeSyncStatus,
   syncTimeNow,
   resetTimeSync

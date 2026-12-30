@@ -1,11 +1,8 @@
 const ExcelJS = require('exceljs');
+const { getNowIso, formatBeijingDateTime } = require('./timeSync');
 
 function formatDateTime(iso) {
-  if (!iso) return '-';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return String(iso);
-  const pad = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  return formatBeijingDateTime(iso);
 }
 
 function pickBestRecordsByUserExam(records) {
@@ -267,7 +264,7 @@ async function generateScoreExcel({ records, users, exams, filter = {} }) {
     { metric: '平均分（按个人最高分）', value: avgScore },
     { metric: '最高分', value: maxScore },
     { metric: '最低分', value: minScore },
-    { metric: '导出时间', value: formatDateTime(new Date().toISOString()) }
+    { metric: '导出时间', value: formatDateTime(getNowIso()) }
   ];
 
   summaryRows.forEach((item, idx) => {

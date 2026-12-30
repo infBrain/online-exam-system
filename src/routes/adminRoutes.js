@@ -40,7 +40,7 @@ const {
 const { validateAndNormalizeExamPayload, getExamPublishStatus, isExamClosed } = require('../grader');
 const { generateScoreExcel } = require('../excelExporter');
 const { sweepExpiredDrafts, scheduleNextAutoSubmit } = require('../autoSubmit');
-const { getTimeSyncStatus, syncTimeNow } = require('../timeSync');
+const { getTimeSyncStatus, syncTimeNow, getNowMs, formatBeijingDate } = require('../timeSync');
 
 const router = express.Router();
 const upload = multer({
@@ -864,7 +864,7 @@ router.get('/api/admin/export/excel', async (req, res) => {
       filter: { examId, passed, includeUnsubmitted }
     });
 
-    const dateTag = new Date().toISOString().slice(0, 10);
+    const dateTag = formatBeijingDate(getNowMs());
     const filename = `exam_scores_${dateTag}.xlsx`;
     res.setHeader(
       'Content-Type',

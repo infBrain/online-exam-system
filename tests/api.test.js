@@ -1147,7 +1147,18 @@ test('Scheduled exam publishing and candidate visibility enforcement across list
 });
 
 test('Online time calibration (Suning format): parses UTC+8 accurately and calibrates scheduled visibility', async () => {
-  const { parseSuningTimeMs, syncTimeNow, getTimeSyncStatus, resetTimeSync } = require('../src/timeSync');
+  const {
+    parseSuningTimeMs,
+    syncTimeNow,
+    getTimeSyncStatus,
+    resetTimeSync,
+    formatBeijingDateTime,
+    formatBeijingDate
+  } = require('../src/timeSync');
+
+  // 0. Beijing UTC+8 formatting is independent of host/container timezone (works in UTC Docker containers)
+  assert.equal(formatBeijingDateTime('2026-12-30T03:20:05.000Z'), '2026-12-30 11:20:05');
+  assert.equal(formatBeijingDate('2026-12-29T18:30:00.000Z'), '2026-12-30');
 
   // 1. Exact UTC+8 parsing of Suning API format
   const parsed = parseSuningTimeMs('{"sysTime2":"2026-12-30 10:22:35","sysTime1":"20261230102235"}');
